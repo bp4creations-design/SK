@@ -1,34 +1,19 @@
-import { addComment, deletePost, toggleLike } from "@/app/actions";
+import Link from "next/link";
+import { addComment, deletePost, toggleLike, toggleRepost } from "@/app/actions";
 import { formatPrice } from "@/lib/odds-math";
+import type { FeedComment, FeedPost } from "@/lib/posts";
 import { LocalTime } from "./ui";
-
-export type FeedPost = {
-  id: number;
-  user_id: number;
-  username: string;
-  display_name: string;
-  body: string;
-  pick: string | null;
-  odds: number | null;
-  stake: number | null;
-  payout: number | null;
-  image: string | null;
-  verified: number;
-  created_at: number;
-  likes: number;
-  liked: boolean;
-};
-
-export type FeedComment = {
-  id: number;
-  post_id: number;
-  display_name: string;
-  body: string;
-  created_at: number;
-};
 
 const fmt = (n: number, verified: boolean) =>
   verified ? `${n.toLocaleString()} 🪙` : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+
+export function Avatar({ name, size = "size-9" }: { name: string; size?: string }) {
+  return (
+    <div className={`grid ${size} shrink-0 place-items-center rounded-full bg-card-2 text-sm font-bold uppercase`}>
+      {name.slice(0, 1)}
+    </div>
+  );
+}
 
 export function PostCard({
   post,
@@ -43,22 +28,30 @@ export function PostCard({
 }) {
   const verified = !!post.verified;
   const hasSlip = post.pick || post.odds != null || post.stake != null || post.payout != null;
+  const profile = `/u/${post.username}`;
   return (
     <article className="card overflow-hidden">
-      <div className="flex items-center gap-3 px-4 pt-4">
-        <div className="grid size-9 place-items-center rounded-full bg-card-2 text-sm font-bold uppercase">
-          {post.display_name.slice(0, 1)}
+      {post.reposter_username && (
+        <div className="px-4 pt-3 text-xs text-muted">
+          ↻{" "}
+          <Link href={`/u/${post.reposter_username}`} className="hover:text-foreground hover:underline">
+            {post.reposter_name}
+          </Link>{" "}
+          reposted
         </div>
+      )}
+      <div className="flex items-center gap-3 px-4 pt-4">
+        <Link href={profile}>
+          <Avatar name={post.display_name} />
+        </Link>
         <div className="min-w-0 flex-1">
           <div className="font-semibold">
-            {post.display_name}{" "}
+            <Link href={profile} className="hover:underline">{post.display_name}</Link>{" "}
             <span className="text-sm font-normal text-muted">
               @{post.username} · <LocalTime t={post.created_at} now={now} />
             </span>
           </div>
-          {verified && (
-            <span className="text-xs text-win">✔ In-app win (tokens)</span>
-          )}
+          {verified && <span className="text-xs text-win">✔ In-app win (tokens)</span>}
         </div>
         {post.user_id === viewerId && (
           <form action={deletePost}>
@@ -84,7 +77,7 @@ export function PostCard({
         <img src={post.image} alt="Bet slip screenshot" className="mt-3 max-h-[520px] w-full bg-black object-contain" />
       )}
 
-      <div className="flex items-center gap-4 px-4 py-3 text-sm">
+      <div className="flex items-center gap-5 px-4 py-3 text-sm">
         <form action={toggleLike}>
           <input type="hidden" name="post_id" value={post.id} />
           <button
@@ -94,14 +87,24 @@ export function PostCard({
             🔥 {post.likes}
           </button>
         </form>
-        <span className="text-muted">💬 {comments.length}</span>
+        <form action={toggleRepost}>
+          <input type="hidden" name="post_id" value={post.id} />
+          <button
+            className={post.reposted ? "font-semibold text-win" : "text-muted hover:text-foreground"}
+            title={post.reposted ? "Undo repost" : "Repost"}
+          >
+            ↻ {post.reposts}
+          </button>
+        </form>
+        <span className="text-muted">💬 {post.comment_count}</span>
       </div>
 
       {comments.length > 0 && (
         <ul className="grid gap-2 border-t border-line px-4 py-3 text-sm">
           {comments.map((c) => (
             <li key={c.id}>
-              <b>{c.display_name}</b> <span className="text-foreground/90">{c.body}</span>
+              <Link href={`/u/${c.username}`} className="font-bold hover:underline">{c.display_name}</Link>{" "}
+              <span className="text-foreground/90">{c.body}</span>
             </li>
           ))}
         </ul>

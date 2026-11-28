@@ -104,7 +104,7 @@ export async function createPost(_: FormState, fd: FormData): Promise<FormState>
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     user.id, body, pick, odds, stake, payout, image, Date.now(),
   );
-  revalidatePath("/");
+  revalidateFeeds();
   return { ok: "Posted!" };
 }
 
@@ -115,12 +115,32 @@ export async function toggleLike(fd: FormData) {
   const removed = await run("DELETE FROM post_likes WHERE post_id = ? AND user_id = ?", postId, user.id);
   if (!removed.changes) {
     await run(
-      `INSERT INTO post_likes (post_id, user_id) SELECT id, ? FROM posts WHERE id = ?
+      `INSERT INTO post_likes (post_id, user_id, created_at) SELECT id, ?, ? FROM posts WHERE id = ?
        ON CONFLICT DO NOTHING`,
-      user.id, postId,
+      user.id, Date.now(), postId,
     );
   }
-  revalidatePath("/");
+  revalidateFeeds();
+}
+
+export async function toggleRepost(fd: FormData) {
+  const user = await requireUser();
+  const postId = int(fd, "post_id");
+  if (Number.isNaN(postId)) return;
+  const removed = await run("DELETE FROM reposts WHERE post_id = ? AND user_id = ?", postId, user.id);
+  if (!removed.changes) {
+    await run(
+      `INSERT INTO reposts (post_id, user_id, created_at) SELECT id, ?, ? FROM posts WHERE id = ?
+       ON CONFLICT DO NOTHING`,
+      user.id, Date.now(), postId,
+    );
+  }
+  revalidateFeeds();
+}
+
+/** Posts show up on the feed and on profiles, so refresh every page. */
+function revalidateFeeds() {
+  revalidatePath("/", "layout");
 }
 
 export async function addComment(fd: FormData) {
@@ -132,7 +152,7 @@ export async function addComment(fd: FormData) {
     "INSERT INTO comments (post_id, user_id, body, created_at) SELECT id, ?, ?, ? FROM posts WHERE id = ?",
     user.id, body, Date.now(), postId,
   );
-  revalidatePath("/");
+  revalidateFeeds();
 }
 
 export async function deletePost(fd: FormData) {
@@ -140,7 +160,7 @@ export async function deletePost(fd: FormData) {
   const postId = int(fd, "post_id");
   if (Number.isNaN(postId)) return;
   await run("DELETE FROM posts WHERE id = ? AND user_id = ?", postId, user.id);
-  revalidatePath("/");
+  revalidateFeeds();
 }
 
 // ------------------------------------------------------------------ groups
@@ -378,7 +398,7 @@ export async function shareWin(fd: FormData) {
      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (bet_ref) DO NOTHING`,
     user.id, post.body, post.pick, post.odds, post.stake, post.payout, `${kind}:${id}`, Date.now(),
   );
-  revalidatePath("/");
+  revalidateFeeds();
   redirect("/");
 }
 

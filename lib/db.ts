@@ -129,11 +129,21 @@ CREATE TABLE IF NOT EXISTS challenges (
   created_at DOUBLE PRECISION NOT NULL,
   settled_at DOUBLE PRECISION
 );
+CREATE TABLE IF NOT EXISTS reposts (
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at DOUBLE PRECISION NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+);
+ALTER TABLE post_likes ADD COLUMN IF NOT EXISTS created_at DOUBLE PRECISION;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_bets_game ON bets(game_id, status);
 CREATE INDEX IF NOT EXISTS idx_ch_game ON challenges(game_id, status);
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at);
 CREATE INDEX IF NOT EXISTS idx_games_time ON games(commence_time);
+CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_reposts_user ON reposts(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_likes_user ON post_likes(user_id);
 
 -- Supabase exposes the public schema through its REST API. Row Level Security
 -- with no policies blocks that API entirely; this app connects as the database
@@ -150,6 +160,7 @@ ALTER TABLE games ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE challenges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE meta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reposts ENABLE ROW LEVEL SECURITY;
 `;
 
 // ------------------------------------------------------------------ drivers

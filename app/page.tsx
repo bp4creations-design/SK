@@ -1,29 +1,15 @@
 import { requireUser } from "@/lib/auth";
-import { all } from "@/lib/db";
+import { commentsFor, feedPosts } from "@/lib/posts";
 import { requestNow } from "@/lib/week";
 import { createPost } from "./actions";
 import { ActionForm, FilePicker, SubmitButton } from "@/components/ui";
-import { PostCard, type FeedPost, type FeedComment } from "@/components/PostCard";
+import { PostCard } from "@/components/PostCard";
 
 export default async function FeedPage() {
   const user = await requireUser();
-  const posts = await all<FeedPost>(
-    `SELECT p.*, u.username, u.display_name,
-       (SELECT COUNT(*)::int FROM post_likes l WHERE l.post_id = p.id) AS likes,
-       EXISTS (SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked
-     FROM posts p JOIN users u ON u.id = p.user_id
-     ORDER BY p.created_at DESC LIMIT 50`,
-    user.id,
-  );
+  const posts = await feedPosts(user.id);
+  const comments = await commentsFor(posts.map((p) => p.id));
   const now = requestNow();
-  const ids = posts.map((p) => p.id);
-  const comments = ids.length
-    ? await all<FeedComment>(
-        `SELECT c.*, u.display_name FROM comments c JOIN users u ON u.id = c.user_id
-         WHERE c.post_id IN (${ids.map(() => "?").join(",")}) ORDER BY c.created_at`,
-        ...ids,
-      )
-    : [];
 
   return (
     <div className="mx-auto grid max-w-2xl gap-5">
@@ -48,13 +34,7 @@ export default async function FeedPage() {
         <p className="py-10 text-center text-muted">No wins posted yet. Be the first.</p>
       )}
       {posts.map((p) => (
-        <PostCard
-          key={p.id}
-          post={p}
-          comments={comments.filter((c) => c.post_id === p.id)}
-          viewerId={user.id}
-          now={now}
-        />
+        <PostCard key={p.item_key} post={p} comments={comments.get(p.id) ?? []} viewerId={user.id} now={now} />
       ))}
     </div>
   );

@@ -1,4 +1,4 @@
-# BetBuddies
+# Sports Kings
 
 A social app for sports bettors: post your winning slips to a feed, and run free-to-play
 token leagues with friends using live DraftKings lines. No real money. Tokens have no cash value.
