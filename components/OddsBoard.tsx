@@ -1,0 +1,290 @@
+"use client";
+
+import { useActionState, useEffect, useMemo, useRef, useState } from "react";
+import { createChallenge, placeBet } from "@/app/actions";
+import {
+  bookPayout,
+  describePick,
+  formatPoint,
+  formatPrice,
+  MARKET_LABEL,
+  noVigProbs,
+  opponentStake,
+  otherPick,
+  type MarketKey,
+  type Markets,
+  type Outcome,
+} from "@/lib/odds-math";
+import { FormMessage, LocalTime, SubmitButton } from "./ui";
+
+type BoardGame = {
+  id: string;
+  sport: string;
+  commence_time: number;
+  home: string;
+  away: string;
+  markets: Markets;
+};
+
+type Pick = { game: BoardGame; market: MarketKey; outcome: Outcome; index: number };
+
+export function OddsBoard({
+  games,
+  leagueId,
+  balance,
+  friends,
+}: {
+  games: BoardGame[];
+  leagueId: number;
+  balance: number;
+  friends: { id: number; display_name: string }[];
+}) {
+  const sports = useMemo(() => [...new Set(games.map((g) => g.sport))], [games]);
+  const [sport, setSport] = useState<string>("All");
+  const [pick, setPick] = useState<Pick | null>(null);
+  const slipRef = useRef<HTMLDivElement>(null);
+  const choose = (p: Pick) => {
+    setPick(p);
+    // On phones the slip sits below the games; bring it into view.
+    if (window.matchMedia("(max-width: 1023px)").matches) {
+      requestAnimationFrame(() => slipRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    }
+  };
+  const shown = sport === "All" ? games : games.filter((g) => g.sport === sport);
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
+      <div className="grid content-start gap-3">
+        <div className="flex flex-wrap gap-2">
+          {["All", ...sports].map((s) => (
+            <button
+              key={s}
+              onClick={() => setSport(s)}
+              className={`rounded-full px-3 py-1 text-sm ${s === sport ? "bg-brand text-white" : "bg-card-2 text-muted hover:text-foreground"}`}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+        {shown.length === 0 && <p className="card p-6 text-muted">No upcoming games right now.</p>}
+        {shown.map((g) => (
+          <GameRow key={g.id} game={g} selected={pick} onPick={choose} />
+        ))}
+      </div>
+      <div ref={slipRef} className="scroll-mt-20 lg:sticky lg:top-20 lg:self-start">
+        <Slip pick={pick} leagueId={leagueId} balance={balance} friends={friends} onClear={() => setPick(null)} />
+      </div>
+    </div>
+  );
+}
+
+function GameRow({
+  game,
+  selected,
+  onPick,
+}: {
+  game: BoardGame;
+  selected: Pick | null;
+  onPick: (p: Pick) => void;
+}) {
+  const cols: MarketKey[] = ["spreads", "totals", "h2h"];
+  const teams = [game.away, game.home];
+  return (
+    <div className="card p-3">
+      <div className="mb-2 flex items-center justify-between text-xs text-muted">
+        <span className="rounded bg-card-2 px-1.5 py-0.5 font-semibold">{game.sport}</span>
+        <LocalTime t={game.commence_time} />
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)_repeat(3,62px)] sm:grid-cols-[minmax(0,1fr)_repeat(3,88px)] items-center gap-1.5 text-sm">
+        <div />
+        {cols.map((m) => (
+          <div key={m} className="text-center text-[11px] uppercase tracking-wide text-muted">{MARKET_LABEL[m]}</div>
+        ))}
+        {teams.map((team, row) => (
+          <Row key={team}>
+            <div className="min-w-0 truncate font-semibold" title={team}>
+              <span className="sm:hidden">{team.split(" ").at(-1)}</span>
+              <span className="hidden sm:inline">{team}</span>
+              {row === 1 && <span className="ml-1 text-xs font-normal text-muted">(home)</span>}
+            </div>
+            {cols.map((m) => {
+              const outs = game.markets[m];
+              // Totals: row 0 = Over, row 1 = Under. Others: match the team name.
+              const index = outs
+                ? m === "totals"
+                  ? outs.findIndex((o) => o.name === (row === 0 ? "Over" : "Under"))
+                  : outs.findIndex((o) => o.name === team)
+                : -1;
+              const o = index >= 0 ? outs![index] : undefined;
+              if (!o) return <div key={m} className="rounded-lg bg-card-2/50 py-2 text-center text-muted">–</div>;
+              const isSel =
+                selected?.game.id === game.id && selected.market === m && selected.outcome.name === o.name;
+              return (
+                <button
+                  key={m}
+                  onClick={() => onPick({ game, market: m, outcome: o, index })}
+                  className={`tabular rounded-lg border py-1.5 text-center leading-tight transition ${
+                    isSel ? "border-win bg-win/15" : "border-line bg-card-2 hover:border-brand"
+                  }`}
+                >
+                  {m !== "h2h" && (
+                    <div className="text-xs text-muted">
+                      {m === "totals" ? (row === 0 ? "O " : "U ") : ""}
+                      {formatPoint(m, o.point)}
+                    </div>
+                  )}
+                  <div className="font-semibold">{formatPrice(o.price)}</div>
+                </button>
+              );
+            })}
+          </Row>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Row({ children }: { children: React.ReactNode }) {
+  return <>{children}</>;
+}
+
+function Slip({
+  pick,
+  leagueId,
+  balance,
+  friends,
+  onClear,
+}: {
+  pick: Pick | null;
+  leagueId: number;
+  balance: number;
+  friends: { id: number; display_name: string }[];
+  onClear: () => void;
+}) {
+  const [mode, setMode] = useState<"book" | "h2h">("book");
+  const [stake, setStake] = useState("100");
+  const [opponent, setOpponent] = useState("");
+  const [betState, betAction] = useActionState(placeBet, undefined);
+  const [chState, chAction] = useActionState(createChallenge, undefined);
+  const state = mode === "book" ? betState : chState;
+
+  useEffect(() => {
+    if (betState?.ok || chState?.ok) onClear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [betState, chState]);
+
+  const n = Math.max(0, Math.floor(Number(stake) || 0));
+  const outcomes = pick?.game.markets[pick.market];
+  const fair = pick && outcomes && outcomes.length === 2 ? noVigProbs(outcomes)[pick.index] : null;
+
+  return (
+    <div className="card grid gap-3 p-4">
+      <div className="flex items-center justify-between">
+        <h2 className="font-bold">Bet slip</h2>
+        <span className="tabular text-sm text-gold">{balance.toLocaleString()} 🪙 available</span>
+      </div>
+
+      <div className="grid grid-cols-2 rounded-lg bg-card-2 p-1 text-sm">
+        {(["book", "h2h"] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => setMode(m)}
+            className={`rounded-md py-1.5 ${mode === m ? "bg-brand font-semibold text-white" : "text-muted"}`}
+          >
+            {m === "book" ? "vs. the book" : "Challenge a friend"}
+          </button>
+        ))}
+      </div>
+
+      {!pick ? (
+        <p className="py-4 text-center text-sm text-muted">
+          Tap a line to add it to your slip.
+          <span className="mt-2 block text-xs">
+            {mode === "book"
+              ? "You get paid at DraftKings odds. Bet as much of your weekly tokens as you want."
+              : "Your friend takes the other side. The house edge is removed, so the stakes are set by the fair odds and the winner takes the whole pot."}
+          </span>
+        </p>
+      ) : (
+        <form action={mode === "book" ? betAction : chAction} className="grid gap-3">
+          <input type="hidden" name="league_id" value={leagueId} />
+          <input type="hidden" name="game_id" value={pick.game.id} />
+          <input type="hidden" name="market" value={pick.market} />
+          <input type="hidden" name="selection" value={pick.outcome.name} />
+
+          <div className="rounded-lg border border-line bg-card-2 p-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-semibold">{describePick(pick.market, pick.outcome.name, pick.outcome.point)}</div>
+                <div className="text-xs text-muted">{pick.game.away} @ {pick.game.home}</div>
+              </div>
+              <button type="button" onClick={onClear} className="text-muted hover:text-foreground" aria-label="Remove pick">✕</button>
+            </div>
+            <div className="mt-1 text-xs text-muted">
+              {mode === "book" ? (
+                <>DraftKings {formatPrice(pick.outcome.price)}</>
+              ) : fair != null ? (
+                <>Fair win chance {(fair * 100).toFixed(1)}% (DK {formatPrice(pick.outcome.price)}, house edge removed)</>
+              ) : null}
+            </div>
+          </div>
+
+          <label className="grid gap-1 text-sm">
+            <span className="text-muted">Your stake (tokens)</span>
+            <input name="stake" type="number" min={1} max={balance} step={1} value={stake} onChange={(e) => setStake(e.target.value)} required />
+          </label>
+          <div className="flex gap-1.5">
+            {[50, 100, 250].map((v) => (
+              <button key={v} type="button" className="btn-ghost flex-1 px-0" onClick={() => setStake(String(v))}>{v}</button>
+            ))}
+            <button type="button" className="btn-ghost flex-1 px-0" onClick={() => setStake(String(balance))}>Max</button>
+          </div>
+
+          {mode === "h2h" && (
+            <label className="grid gap-1 text-sm">
+              <span className="text-muted">Opponent</span>
+              <select name="opponent_id" value={opponent} onChange={(e) => setOpponent(e.target.value)}>
+                <option value="">Open to anyone in the group</option>
+                {friends.map((f) => (
+                  <option key={f.id} value={f.id}>{f.display_name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <div className="grid gap-1 rounded-lg bg-background/60 p-3 text-sm tabular">
+            {mode === "book" ? (
+              <>
+                <Line label="To win" value={`${(bookPayout(n, pick.outcome.price) - n).toLocaleString()} 🪙`} accent />
+                <Line label="Total payout" value={`${bookPayout(n, pick.outcome.price).toLocaleString()} 🪙`} />
+              </>
+            ) : fair != null ? (
+              <>
+                <Line label="They take" value={otherPick(pick.market, pick.outcome.name, pick.outcome.point ?? null, pick.game.home, pick.game.away)} />
+                <Line label="They risk" value={`${opponentStake(Math.max(1, n), fair).toLocaleString()} 🪙`} />
+                <Line label="Winner takes" value={`${(Math.max(1, n) + opponentStake(Math.max(1, n), fair)).toLocaleString()} 🪙`} accent />
+              </>
+            ) : (
+              <p className="text-loss">This line can’t be used for a head-to-head.</p>
+            )}
+          </div>
+
+          <SubmitButton pendingText="Locking in…">
+            {mode === "book" ? "Place bet" : "Send challenge"}
+          </SubmitButton>
+        </form>
+      )}
+      <FormMessage state={state} />
+    </div>
+  );
+}
+
+function Line({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+  return (
+    <div className="flex justify-between gap-3">
+      <span className="text-muted">{label}</span>
+      <span className={`text-right font-semibold ${accent ? "text-win" : ""}`}>{value}</span>
+    </div>
+  );
+}

@@ -1,0 +1,328 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { headers } from "next/headers";
+import { requireUser } from "@/lib/auth";
+import { all } from "@/lib/db";
+import { ensureWallet, getLeague, isMember, pastWinners, seasonWins, standings } from "@/lib/leagues";
+import { isMock, syncGames } from "@/lib/odds";
+import { describePick, formatPrice, otherPick, type MarketKey } from "@/lib/odds-math";
+import { requestNow, weekEnds, weekKey, weekLabel } from "@/lib/week";
+import { respondChallenge, shareWin, simulateFinish } from "../../actions";
+import { LocalTime, SubmitButton } from "@/components/ui";
+import { CopyButton } from "@/components/CopyButton";
+
+type BetRow = {
+  id: number; user_id: number; league_id: number; game_id: string; display_name: string; market: MarketKey; selection: string;
+  point: number | null; price: number; stake: number; status: string; payout: number;
+  home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
+  settled_at: number | null;
+};
+
+type ChallengeRow = {
+  id: number; league_id: number; game_id: string; market: MarketKey; selection: string; point: number | null; status: string;
+  challenger_id: number; opponent_id: number | null; winner_id: number | null;
+  challenger_stake: number; opponent_stake: number; challenger: string; opponent: string | null;
+  home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
+};
+
+export default async function GroupPage({ params }: PageProps<"/groups/[id]">) {
+  const user = await requireUser();
+  const league = getLeague(Number((await params).id));
+  if (!league || !isMember(league.id, user.id)) notFound();
+  await syncGames();
+
+  const now = requestNow();
+  const week = weekKey(now);
+  const myBalance = ensureWallet(league, user.id, week);
+  const table = standings(league, week);
+  const winners = pastWinners(league).slice(0, 8);
+  const crowns = seasonWins(league);
+
+  const bets = all<BetRow>(
+    `SELECT b.*, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score
+     FROM bets b JOIN users u ON u.id = b.user_id JOIN games g ON g.id = b.game_id
+     WHERE b.league_id = ? AND b.week = ? ORDER BY b.created_at DESC LIMIT 100`,
+    league.id, week,
+  );
+  const challenges = all<ChallengeRow>(
+    `SELECT c.*, uc.display_name AS challenger, uo.display_name AS opponent,
+            g.home, g.away, g.commence_time, g.home_score, g.away_score
+     FROM challenges c JOIN users uc ON uc.id = c.challenger_id
+     LEFT JOIN users uo ON uo.id = c.opponent_id JOIN games g ON g.id = c.game_id
+     WHERE c.league_id = ? AND (c.week = ? OR c.status IN ('open','accepted'))
+     ORDER BY CASE c.status WHEN 'open' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, c.created_at DESC
+     LIMIT 60`,
+    league.id, week,
+  );
+  const myBets = bets.filter((b) => b.user_id === user.id);
+  const othersBets = bets.filter((b) => b.user_id !== user.id);
+
+  const h = await headers();
+  const origin = `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host")}`;
+  const inviteUrl = `${origin}/join/${league.invite_code}`;
+
+  return (
+    <div className="grid gap-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <Link href="/groups" className="text-sm text-muted hover:text-foreground">← Groups</Link>
+          <h1 className="text-3xl font-black tracking-tight">{league.name}</h1>
+          <p className="text-sm text-muted">
+            {weekLabel(week)} · ends <LocalTime t={weekEnds(week)} /> · {league.weekly_bankroll.toLocaleString()} tokens each week
+          </p>
+        </div>
+        <div className="flex items-center gap-4">
+          <div className="text-right">
+            <div className="text-xs uppercase tracking-wide text-muted">Your tokens</div>
+            <div className="tabular text-2xl font-black text-gold">{myBalance.toLocaleString()} 🪙</div>
+          </div>
+          <Link href={`/groups/${league.id}/bet`} className="btn">Place bets →</Link>
+        </div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
+        <div className="grid content-start gap-6">
+          <section className="card overflow-hidden">
+            <h2 className="border-b border-line px-4 py-3 font-bold">This week’s standings</h2>
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs uppercase tracking-wide text-muted">
+                <tr>
+                  <th className="px-4 py-2">#</th>
+                  <th className="py-2">Player</th>
+                  <th className="py-2 text-right">Tokens</th>
+                  <th className="hidden py-2 text-right sm:table-cell">In play</th>
+                  <th className="py-2 text-right">+/-</th>
+                  <th className="px-4 py-2 text-right">W-L</th>
+                </tr>
+              </thead>
+              <tbody className="tabular">
+                {table.map((s, i) => (
+                  <tr key={s.id} className={`border-t border-line ${s.id === user.id ? "bg-brand/10" : ""}`}>
+                    <td className="px-4 py-2.5 text-muted">{i === 0 ? "👑" : i + 1}</td>
+                    <td className="py-2.5 font-semibold">{s.display_name}</td>
+                    <td className="py-2.5 text-right">{s.balance.toLocaleString()}</td>
+                    <td className="hidden py-2.5 text-right text-muted sm:table-cell">{s.at_risk.toLocaleString()}</td>
+                    <td className={`py-2.5 text-right ${s.profit > 0 ? "text-win" : s.profit < 0 ? "text-loss" : "text-muted"}`}>
+                      {s.profit > 0 ? "+" : ""}{s.profit.toLocaleString()}
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-muted">{s.record}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="border-t border-line px-4 py-2 text-xs text-muted">
+              Ranked by tokens plus tokens in play. Most tokens when the week ends takes the crown.
+            </p>
+          </section>
+
+          <section className="card">
+            <h2 className="border-b border-line px-4 py-3 font-bold">Head-to-head 🥊</h2>
+            {challenges.length === 0 ? (
+              <p className="px-4 py-6 text-sm text-muted">
+                No challenges yet. On the betting board, pick a line and choose “Challenge a friend.”
+              </p>
+            ) : (
+              <ul className="divide-y divide-line">
+                {challenges.map((c) => (
+                  <ChallengeItem key={c.id} c={c} me={user.id} now={now} />
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="card">
+            <h2 className="border-b border-line px-4 py-3 font-bold">Your bets this week</h2>
+            {myBets.length === 0 ? (
+              <p className="px-4 py-6 text-sm text-muted">
+                No bets yet. <Link href={`/groups/${league.id}/bet`} className="text-brand hover:underline">Open the board</Link>.
+              </p>
+            ) : (
+              <ul className="divide-y divide-line">
+                {myBets.map((b) => <BetItem key={b.id} b={b} now={now} mine />)}
+              </ul>
+            )}
+          </section>
+
+          {othersBets.length > 0 && (
+            <section className="card">
+              <h2 className="border-b border-line px-4 py-3 font-bold">Group action</h2>
+              <ul className="divide-y divide-line">
+                {othersBets.map((b) => <BetItem key={b.id} b={b} now={now} />)}
+              </ul>
+            </section>
+          )}
+        </div>
+
+        <aside className="grid content-start gap-4">
+          <div className="card p-4">
+            <h2 className="mb-2 font-bold">Invite friends</h2>
+            <p className="text-sm text-muted">Code</p>
+            <p className="mb-2 font-mono text-2xl font-bold tracking-widest">{league.invite_code}</p>
+            <CopyButton text={inviteUrl} label="Copy invite link" />
+          </div>
+          <div className="card p-4">
+            <h2 className="mb-2 font-bold">Weekly crowns 👑</h2>
+            {crowns.length === 0 ? (
+              <p className="text-sm text-muted">The first crown is handed out when this week ends.</p>
+            ) : (
+              <ul className="grid gap-1 text-sm">
+                {crowns.map((c) => (
+                  <li key={c.name} className="flex justify-between">
+                    <span>{c.name}</span>
+                    <span className="tabular text-gold">{"👑".repeat(Math.min(c.wins, 5))}{c.wins > 5 ? ` ×${c.wins}` : ""}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {winners.length > 0 && (
+              <ul className="mt-3 grid gap-1 border-t border-line pt-3 text-xs text-muted">
+                {winners.map((w) => (
+                  <li key={w.week} className="flex justify-between gap-2">
+                    <span>{weekLabel(w.week)}</span>
+                    <span className="text-right text-foreground">
+                      {w.winners.map((x) => x.display_name).join(", ")} ({w.winners[0]?.balance.toLocaleString()})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+/** Sample-data mode only: end a game now so you can watch it settle. */
+function SimFinal({ leagueId, gameId }: { leagueId: number; gameId: string }) {
+  if (!isMock()) return null;
+  return (
+    <form action={simulateFinish}>
+      <input type="hidden" name="league_id" value={leagueId} />
+      <input type="hidden" name="game_id" value={gameId} />
+      <SubmitButton className="btn-ghost text-xs" pendingText="Simulating…">⏩ Sim final</SubmitButton>
+    </form>
+  );
+}
+
+function Score({ b }: { b: { home: string; away: string; home_score: number | null; away_score: number | null } }) {
+  if (b.home_score == null) return null;
+  return <span className="text-muted"> · Final {b.away_score}–{b.home_score}</span>;
+}
+
+const STATUS_STYLE: Record<string, string> = {
+  won: "bg-win/15 text-win",
+  lost: "bg-loss/15 text-loss",
+  push: "bg-muted/15 text-muted",
+  pending: "bg-gold/15 text-gold",
+};
+
+function BetItem({ b, mine, now }: { b: BetRow; mine?: boolean; now: number }) {
+  const live = b.status === "pending" && b.commence_time <= now;
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm">
+      <span className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${STATUS_STYLE[b.status]}`}>
+        {live ? "live" : b.status}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold">
+          {!mine && <span className="text-muted">{b.display_name}: </span>}
+          {describePick(b.market, b.selection, b.point)} <span className="text-muted">({formatPrice(b.price)})</span>
+        </div>
+        <div className="text-xs text-muted">
+          {b.away} @ {b.home} · <LocalTime t={b.commence_time} />
+          <Score b={b} />
+        </div>
+      </div>
+      <div className="tabular text-right">
+        <div>{b.stake.toLocaleString()} 🪙</div>
+        {b.status === "won" && <div className="text-xs text-win">+{(b.payout - b.stake).toLocaleString()}</div>}
+      </div>
+      {b.status === "pending" && <SimFinal leagueId={b.league_id} gameId={b.game_id} />}
+      {mine && b.status === "won" && (
+        <form action={shareWin}>
+          <input type="hidden" name="kind" value="bet" />
+          <input type="hidden" name="id" value={b.id} />
+          <SubmitButton className="btn-ghost text-xs">Share win</SubmitButton>
+        </form>
+      )}
+    </li>
+  );
+}
+
+function ChallengeItem({ c, me, now }: { c: ChallengeRow; me: number; now: number }) {
+  const challengerPick = describePick(c.market, c.selection, c.point);
+  const opponentPick = otherPick(c.market, c.selection, c.point, c.home, c.away);
+  const pot = c.challenger_stake + c.opponent_stake;
+  const canAccept = c.status === "open" && c.challenger_id !== me && (c.opponent_id === null || c.opponent_id === me);
+  const label =
+    c.status === "open" ? (c.opponent_id ? "pending" : "open")
+    : c.status === "accepted" ? (c.commence_time <= now ? "live" : "on")
+    : c.status === "settled" ? (c.winner_id === me ? "won" : c.challenger_id === me || c.opponent_id === me ? "lost" : "final")
+    : c.status;
+  const style =
+    label === "won" ? STATUS_STYLE.won
+    : label === "lost" ? STATUS_STYLE.lost
+    : ["open", "pending", "on", "live"].includes(label) ? STATUS_STYLE.pending
+    : STATUS_STYLE.push;
+  const winnerName = c.winner_id === c.challenger_id ? c.challenger : c.opponent;
+
+  return (
+    <li className="grid gap-2 px-4 py-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${style}`}>{label}</span>
+        <span className="text-xs text-muted">
+          {c.away} @ {c.home} · <LocalTime t={c.commence_time} />
+          <Score b={c} />
+        </span>
+      </div>
+      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+        <div className="rounded-lg bg-card-2 px-3 py-2">
+          <div className="font-semibold">{c.challenger}</div>
+          <div>{challengerPick}</div>
+          <div className="tabular text-xs text-muted">risks {c.challenger_stake.toLocaleString()}</div>
+        </div>
+        <div className="text-center text-xs text-muted">vs<br /><span className="tabular text-gold">{pot.toLocaleString()}</span></div>
+        <div className="rounded-lg bg-card-2 px-3 py-2">
+          <div className="font-semibold">{c.opponent ?? "Anyone"}</div>
+          <div>{opponentPick}</div>
+          <div className="tabular text-xs text-muted">risks {c.opponent_stake.toLocaleString()}</div>
+        </div>
+      </div>
+      {c.status === "settled" && (
+        <div className="text-xs text-muted">🏆 {winnerName} took the {pot.toLocaleString()}-token pot</div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {canAccept && (
+          <form action={respondChallenge}>
+            <input type="hidden" name="challenge_id" value={c.id} />
+            <input type="hidden" name="action" value="accept" />
+            <SubmitButton className="btn px-3 py-1.5">Accept: risk {c.opponent_stake.toLocaleString()}</SubmitButton>
+          </form>
+        )}
+        {c.status === "open" && c.opponent_id === me && (
+          <form action={respondChallenge}>
+            <input type="hidden" name="challenge_id" value={c.id} />
+            <input type="hidden" name="action" value="decline" />
+            <SubmitButton className="btn-ghost">Decline</SubmitButton>
+          </form>
+        )}
+        {c.status === "open" && c.challenger_id === me && (
+          <form action={respondChallenge}>
+            <input type="hidden" name="challenge_id" value={c.id} />
+            <input type="hidden" name="action" value="cancel" />
+            <SubmitButton className="btn-ghost">Cancel &amp; refund</SubmitButton>
+          </form>
+        )}
+        {c.status === "accepted" && <SimFinal leagueId={c.league_id} gameId={c.game_id} />}
+        {c.status === "settled" && c.winner_id === me && (
+          <form action={shareWin}>
+            <input type="hidden" name="kind" value="challenge" />
+            <input type="hidden" name="id" value={c.id} />
+            <SubmitButton className="btn-ghost text-xs">Share win</SubmitButton>
+          </form>
+        )}
+      </div>
+    </li>
+  );
+}

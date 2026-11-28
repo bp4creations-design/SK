@@ -1,0 +1,76 @@
+// Pure helpers, safe to import from client components.
+
+export type MarketKey = "h2h" | "spreads" | "totals";
+export type Outcome = { name: string; price: number; point?: number };
+export type Markets = Partial<Record<MarketKey, Outcome[]>>;
+
+export const MARKET_LABEL: Record<MarketKey, string> = {
+  h2h: "Moneyline",
+  spreads: "Spread",
+  totals: "Total",
+};
+
+export function americanToDecimal(price: number) {
+  return price > 0 ? 1 + price / 100 : 1 + 100 / Math.abs(price);
+}
+
+export function formatPrice(price: number) {
+  return price > 0 ? `+${price}` : `${price}`;
+}
+
+export function formatPoint(market: MarketKey, point?: number | null) {
+  if (point == null) return "";
+  if (market === "totals") return `${point}`;
+  return point > 0 ? `+${point}` : `${point}`;
+}
+
+/** Book payout (stake included) for a stake at American odds. */
+export function bookPayout(stake: number, price: number) {
+  return Math.round(stake * americanToDecimal(price));
+}
+
+/** Win probability for each side of a two-way market with the bookmaker's margin removed. */
+export function noVigProbs(outcomes: Outcome[]) {
+  const implied = outcomes.map((o) => 1 / americanToDecimal(o.price));
+  const sum = implied.reduce((a, b) => a + b, 0);
+  return implied.map((q) => q / sum);
+}
+
+/**
+ * Head-to-head: the challenger risks `stake` on a side with fair probability p.
+ * The opponent risks enough that neither side has an edge: stake * (1 - p) / p.
+ */
+export function opponentStake(stake: number, fairProb: number) {
+  return Math.max(1, Math.round((stake * (1 - fairProb)) / fairProb));
+}
+
+export function describePick(
+  market: MarketKey,
+  selection: string,
+  point: number | null | undefined,
+) {
+  if (market === "h2h") return `${selection} ML`;
+  if (market === "totals") return `${selection} ${point}`;
+  return `${selection} ${formatPoint(market, point)}`;
+}
+
+/** Describes the side the opponent gets in a head-to-head. */
+export function otherPick(
+  market: MarketKey,
+  selection: string,
+  point: number | null,
+  home: string,
+  away: string,
+) {
+  if (market === "totals") return describePick(market, selection === "Over" ? "Under" : "Over", point);
+  const team = selection === home ? away : home;
+  return describePick(market, team, point == null ? null : -point);
+}
+
+/** The other side of a two-way market. */
+export function oppositeSide(
+  outcomes: Outcome[],
+  selection: string,
+): Outcome | undefined {
+  return outcomes.find((o) => o.name !== selection);
+}

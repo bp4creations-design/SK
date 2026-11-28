@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+:root {
+  --background: #0a0e13;
+  --foreground: #e7edf3;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: #121922;
+  --color-card-2: #18212c;
+  --color-line: #233040;
+  --color-muted: #8b9bb0;
+  --color-win: #22c55e;
+  --color-loss: #f05252;
+  --color-gold: #f5b301;
+  --color-brand: #3b82f6;
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+input,
+textarea,
+select {
+  @apply rounded-lg border border-line bg-card-2 px-3 py-2 text-sm outline-none focus:border-brand;
+}
+
+.btn {
+  @apply inline-flex items-center justify-center gap-1 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+.btn-ghost {
+  @apply inline-flex items-center justify-center gap-1 rounded-lg border border-line px-3 py-1.5 text-sm text-foreground transition hover:bg-card-2 disabled:opacity-50;
+}
+
+.card {
+  @apply rounded-2xl border border-line bg-card;
+}

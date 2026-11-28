@@ -1,0 +1,46 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { requireUser } from "@/lib/auth";
+import { getMeta } from "@/lib/db";
+import { ensureWallet, getLeague, isMember, members } from "@/lib/leagues";
+import { isMock, syncGames, upcomingGames } from "@/lib/odds";
+import { OddsBoard } from "@/components/OddsBoard";
+
+export default async function BetPage({ params }: PageProps<"/groups/[id]/bet">) {
+  const user = await requireUser();
+  const league = getLeague(Number((await params).id));
+  if (!league || !isMember(league.id, user.id)) notFound();
+  await syncGames();
+
+  const games = upcomingGames().map((g) => ({
+    id: g.id,
+    sport: g.sport_title,
+    commence_time: g.commence_time,
+    home: g.home,
+    away: g.away,
+    markets: g.markets,
+  }));
+  const balance = ensureWallet(league, user.id);
+  const others = members(league.id).filter((m) => m.id !== user.id);
+  const mock = isMock();
+  const remaining = getMeta("odds_requests_remaining");
+
+  return (
+    <div className="grid gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <Link href={`/groups/${league.id}`} className="text-sm text-muted hover:text-foreground">← {league.name}</Link>
+          <h1 className="text-2xl font-bold">Betting board</h1>
+          <p className="text-sm text-muted">
+            {mock ? (
+              <>Sample lines. Add an <code>ODDS_API_KEY</code> to load live DraftKings odds.</>
+            ) : (
+              <>Live DraftKings lines via The Odds API{remaining ? ` · ${remaining} API calls left this month` : ""}.</>
+            )}
+          </p>
+        </div>
+      </div>
+      <OddsBoard games={games} leagueId={league.id} balance={balance} friends={others} />
+    </div>
+  );
+}
