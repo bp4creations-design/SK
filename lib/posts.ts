@@ -1,5 +1,6 @@
 import "server-only";
 import { all } from "./db";
+import { teamVisible } from "./teams";
 
 export type FeedPost = {
   item_key: string;
@@ -59,9 +60,10 @@ async function loadItems(itemsSql: string, itemsParams: Param[], viewerId: numbe
      JOIN users u ON u.id = p.user_id
      LEFT JOIN users ru ON ru.id = item.reposter_id
      LEFT JOIN teams t ON t.id = p.team_id
+     WHERE (t.id IS NULL OR ${teamVisible("t")})
      ORDER BY item.sort_at DESC
      LIMIT ${limit}`,
-    viewerId, viewerId, ...itemsParams,
+    viewerId, viewerId, ...itemsParams, viewerId,
   );
 }
 
@@ -157,7 +159,7 @@ export type ProfileStats = {
 };
 
 /** Counts for the profile header. The record covers every Team Rivalry the user plays in. */
-export async function profileStats(userId: number): Promise<ProfileStats> {
+export async function profileStats(userId: number, viewerId: number): Promise<ProfileStats> {
   const [row] = await all<ProfileStats>(
     `SELECT
        (SELECT COUNT(*)::int FROM posts WHERE user_id = ?) AS posts,
@@ -172,8 +174,10 @@ export async function profileStats(userId: number): Promise<ProfileStats> {
          + (SELECT COUNT(*)::int FROM challenges WHERE status = 'push'
               AND (challenger_id = ? OR opponent_id = ?)) AS pushes,
        (SELECT COUNT(*)::int FROM league_members WHERE user_id = ?) AS rivalries,
-       (SELECT COUNT(*)::int FROM team_members WHERE user_id = ?) AS teams`,
+       (SELECT COUNT(*)::int FROM team_members tm JOIN teams t ON t.id = tm.team_id
+          WHERE tm.user_id = ? AND ${teamVisible("t")}) AS teams`,
     ...Array<number>(14).fill(userId),
+    viewerId,
   );
   return row;
 }

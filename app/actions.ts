@@ -15,7 +15,7 @@ import {
   otherPick,
   type MarketKey,
 } from "@/lib/odds-math";
-import { isTeamMember, TEAM_SLUG } from "@/lib/teams";
+import { createLeagueTeam, isTeamMember, TEAM_SLUG, teamVisible } from "@/lib/teams";
 import { saveImage } from "@/lib/uploads";
 import { weekKey } from "@/lib/week";
 
@@ -166,10 +166,12 @@ export async function toggleTeam(fd: FormData) {
   if (Number.isNaN(teamId)) return;
   const left = await run("DELETE FROM team_members WHERE team_id = ? AND user_id = ?", teamId, user.id);
   if (!left.changes) {
+    // A rivalry's sub can only be joined by that rivalry's members.
     await run(
-      `INSERT INTO team_members (team_id, user_id, joined_at) SELECT id, ?, ? FROM teams WHERE id = ?
+      `INSERT INTO team_members (team_id, user_id, joined_at) SELECT t.id, ?, ? FROM teams t
+       WHERE t.id = ? AND ${teamVisible("t")}
        ON CONFLICT DO NOTHING`,
-      user.id, Date.now(), teamId,
+      user.id, Date.now(), teamId, user.id,
     );
   }
   revalidateFeeds();
@@ -232,6 +234,11 @@ export async function leaveLeague(_: FormState, fd: FormData): Promise<FormState
     );
     for (const c of toMe) if (c.escrowed) await credit(leagueId, c.challenger_id, c.week, c.challenger_stake);
     await run("DELETE FROM league_members WHERE league_id = ? AND user_id = ?", leagueId, user.id);
+    // Leaving the rivalry also leaves its team sub.
+    await run(
+      "DELETE FROM team_members WHERE user_id = ? AND team_id IN (SELECT id FROM teams WHERE league_id = ?)",
+      user.id, leagueId,
+    );
   });
   revalidateFeeds();
   redirect("/rivalry");
@@ -291,20 +298,38 @@ export async function createLeague(_: FormState, fd: FormData): Promise<FormStat
       "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?)",
       league.id, user.id, Date.now(),
     );
+    // Every rivalry gets its own members-only team sub.
+    await createLeagueTeam({ id: league.id, name, owner_id: user.id });
     return league.id;
   });
+  revalidateFeeds();
   redirect(`/rivalry/${id}`);
 }
 
 export async function joinLeague(_: FormState, fd: FormData): Promise<FormState> {
   const user = await requireUser();
   const code = str(fd, "code").toUpperCase();
-  const league = await one<{ id: number }>("SELECT id FROM leagues WHERE invite_code = ?", code);
-  if (!league) return { error: "No rivalry with that invite code." };
-  await run(
-    "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-    league.id, user.id, Date.now(),
+  const league = await one<{ id: number; name: string; owner_id: number }>(
+    "SELECT id, name, owner_id FROM leagues WHERE invite_code = ?",
+    code,
   );
+  if (!league) return { error: "No rivalry with that invite code." };
+  await tx(async () => {
+    const joined = await run(
+      "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+      league.id, user.id, Date.now(),
+    );
+    // Joining the rivalry also joins its team sub (created now if it's an older rivalry).
+    const slug = await createLeagueTeam(league);
+    if (joined.changes) {
+      await run(
+        `INSERT INTO team_members (team_id, user_id, joined_at) SELECT id, ?, ? FROM teams WHERE slug = ?
+         ON CONFLICT DO NOTHING`,
+        user.id, Date.now(), slug,
+      );
+    }
+  });
+  revalidateFeeds();
   redirect(`/rivalry/${league.id}`);
 }
 

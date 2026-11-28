@@ -11,6 +11,14 @@ export function TeamIcon({ name, size = "size-10 text-base" }: { name: string; s
   );
 }
 
+export function RivalryBadge() {
+  return (
+    <span className="shrink-0 rounded bg-gold/15 px-1.5 py-0.5 text-[11px] font-semibold text-gold" title="A Team Rivalry’s sub, members only">
+      ⚔️ Rivalry
+    </span>
+  );
+}
+
 export function JoinButton({ team, compact }: { team: Pick<Team, "id" | "joined">; compact?: boolean }) {
   return (
     <form action={toggleTeam}>
@@ -28,7 +36,10 @@ export function TeamCard({ team }: { team: Team }) {
       <Link href={`/teams/${team.slug}`} className="flex min-w-0 flex-1 items-center gap-3">
         <TeamIcon name={team.name} />
         <div className="min-w-0">
-          <div className="truncate font-semibold">{team.name}</div>
+          <div className="flex items-center gap-2">
+            <span className="truncate font-semibold">{team.name}</span>
+            {team.league_id && <RivalryBadge />}
+          </div>
           <div className="truncate text-xs text-muted">
             t/{team.slug} · {team.member_count.toLocaleString()} member{team.member_count === 1 ? "" : "s"}
             {team.description ? ` · ${team.description}` : ""}

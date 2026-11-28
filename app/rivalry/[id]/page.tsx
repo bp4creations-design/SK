@@ -11,6 +11,7 @@ import { respondChallenge, shareWin, simulateFinish } from "../../actions";
 import { LocalTime, SubmitButton } from "@/components/ui";
 import { CopyButton } from "@/components/CopyButton";
 import { LeaveRivalry } from "@/components/LeaveRivalry";
+import { ensureLeagueTeams, leagueTeamSlug } from "@/lib/teams";
 
 type BetRow = {
   id: number; user_id: number; league_id: number; game_id: string; display_name: string; market: MarketKey; selection: string;
@@ -31,6 +32,8 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const league = await getLeague(Number((await params).id));
   if (!league || !(await isMember(league.id, user.id))) notFound();
   await syncGames();
+  await ensureLeagueTeams(user.id);
+  const subSlug = await leagueTeamSlug(league.id);
 
   const now = requestNow();
   const week = weekKey(now);
@@ -72,6 +75,11 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
           <p className="text-sm text-muted">
             {weekLabel(week)} · ends <LocalTime t={weekEnds(week)} /> · {league.weekly_bankroll.toLocaleString()} tokens each week
           </p>
+          {subSlug && (
+            <Link href={`/teams/${subSlug}`} className="mt-1 inline-block text-sm font-semibold text-brand hover:underline">
+              💬 t/{subSlug}: the rivalry’s team sub →
+            </Link>
+          )}
         </div>
         <div className="flex items-center gap-4">
           <div className="text-right">

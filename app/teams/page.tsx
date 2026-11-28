@@ -1,5 +1,5 @@
 import { requireUser } from "@/lib/auth";
-import { discoverTeams, teamsOf } from "@/lib/teams";
+import { discoverTeams, ensureLeagueTeams, teamsOf } from "@/lib/teams";
 import { createTeam } from "../actions";
 import { ActionForm, SubmitButton } from "@/components/ui";
 import { TeamCard } from "@/components/TeamCard";
@@ -8,6 +8,7 @@ export default async function TeamsPage({ searchParams }: PageProps<"/teams">) {
   const user = await requireUser();
   const { q: rawQ } = await searchParams;
   const q = typeof rawQ === "string" ? rawQ.trim().slice(0, 50) : "";
+  await ensureLeagueTeams(user.id);
   const [mine, discover] = await Promise.all([teamsOf(user.id, user.id), discoverTeams(user.id, q)]);
 
   return (

@@ -160,6 +160,8 @@ CREATE TABLE IF NOT EXISTS follows (
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL;
 -- escrowed = 1: the challenger's stake was taken when the challenge was sent (the old rule).
 -- New challenges take nothing until accepted (0). Older rows get marked once here.
+-- A Team Rivalry's own team sub (private to the rivalry's members).
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS league_id INTEGER UNIQUE REFERENCES leagues(id) ON DELETE CASCADE;
 ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escrowed INTEGER;
 UPDATE challenges SET escrowed = CASE WHEN status = 'open' THEN 1 ELSE 0 END WHERE escrowed IS NULL;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

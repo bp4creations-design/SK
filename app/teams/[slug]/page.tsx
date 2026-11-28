@@ -6,7 +6,7 @@ import { teamBySlug, teamMembers } from "@/lib/teams";
 import { requestNow } from "@/lib/week";
 import { PostCard } from "@/components/PostCard";
 import { PostComposer } from "@/components/PostComposer";
-import { JoinButton, TeamIcon } from "@/components/TeamCard";
+import { JoinButton, RivalryBadge, TeamIcon } from "@/components/TeamCard";
 
 export default async function TeamPage({ params }: PageProps<"/teams/[slug]">) {
   const user = await requireUser();
@@ -23,12 +23,20 @@ export default async function TeamPage({ params }: PageProps<"/teams/[slug]">) {
         <section className="card flex flex-wrap items-center gap-4 p-5">
           <TeamIcon name={team.name} size="size-16 text-2xl" />
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-2xl font-black tracking-tight">{team.name}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="truncate text-2xl font-black tracking-tight">{team.name}</h1>
+              {team.league_id && <RivalryBadge />}
+            </div>
             <p className="text-sm text-muted">
               t/{team.slug} · {team.member_count.toLocaleString()} member{team.member_count === 1 ? "" : "s"} ·{" "}
               {team.post_count.toLocaleString()} post{team.post_count === 1 ? "" : "s"}
             </p>
             {team.description && <p className="mt-2 text-sm">{team.description}</p>}
+            {team.league_id && (
+              <Link href={`/rivalry/${team.league_id}`} className="mt-2 inline-block text-sm font-semibold text-brand hover:underline">
+                ⚔️ Standings, bets and challenges →
+              </Link>
+            )}
           </div>
           <JoinButton team={team} />
         </section>

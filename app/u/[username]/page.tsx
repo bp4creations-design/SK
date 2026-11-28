@@ -34,7 +34,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
   const isMe = profile.id === viewer.id;
   const base = `/u/${profile.username}`;
-  const [stats, follow] = await Promise.all([profileStats(profile.id), followInfo(profile.id, viewer.id)]);
+  const [stats, follow] = await Promise.all([profileStats(profile.id, viewer.id), followInfo(profile.id, viewer.id)]);
   const joined = new Date(profile.created_at).toLocaleDateString("en-US", { month: "long", year: "numeric" });
   const record = `${stats.wins}-${stats.losses}${stats.pushes ? `-${stats.pushes}` : ""}`;
 
