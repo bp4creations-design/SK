@@ -69,6 +69,27 @@ export function describePick(
   return `${selection} ${formatPoint(market, point)}`;
 }
 
+/** Fee taken off every cash out so an unchanged line isn't a free way out of a bet. */
+export const CASH_OUT_FEE = 0.05;
+
+/**
+ * Pre-game cash out for a bet against the book: what the bet is worth at today's price,
+ * stake × (odds you got ÷ odds now), minus the fee. Spreads and totals need the exact
+ * same line (e.g. still −3.5) to still be on the board. Null when there's no offer.
+ */
+export function cashOutOffer(
+  bet: { market: MarketKey; selection: string; point: number | null; price: number; stake: number },
+  markets: Markets,
+): number | null {
+  const now = markets[bet.market]?.find(
+    (o) => o.name === bet.selection && (bet.market === "h2h" || o.point === bet.point),
+  );
+  if (!now) return null;
+  const value = (bet.stake * americanToDecimal(bet.price)) / americanToDecimal(now.price) * (1 - CASH_OUT_FEE);
+  // Never more than the bet would pay if it won, never zero.
+  return Math.max(1, Math.min(Math.floor(value), bookPayout(bet.stake, bet.price) - 1));
+}
+
 /** Describes the side the opponent gets in a head-to-head. */
 export function otherPick(
   market: MarketKey,

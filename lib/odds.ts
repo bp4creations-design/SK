@@ -1,7 +1,8 @@
 import "server-only";
 import { all, claimEvery, getMeta, one, run, setMeta, tx } from "./db";
 import { credit } from "./leagues";
-import { bookPayout, type Markets, type MarketKey, type Outcome } from "./odds-math";
+import { notify } from "./notify";
+import { bookPayout, describePick, type Markets, type MarketKey, type Outcome } from "./odds-math";
 
 export type Game = {
   id: string;
@@ -405,10 +406,10 @@ export async function settleAll() {
   const bets = await all<{
     id: number; league_id: number; user_id: number; week: string; market: MarketKey;
     selection: string; point: number | null; price: number; stake: number;
-    home: string; home_score: number; away_score: number;
+    home: string; away: string; home_score: number; away_score: number; league: string;
   }>(
-    `SELECT b.*, g.home, g.home_score, g.away_score FROM bets b
-     JOIN games g ON g.id = b.game_id
+    `SELECT b.*, g.home, g.away, g.home_score, g.away_score, l.name AS league FROM bets b
+     JOIN games g ON g.id = b.game_id JOIN leagues l ON l.id = b.league_id
      WHERE b.status = 'pending' AND g.completed = 1`,
   );
   for (const b of bets) {
@@ -419,13 +420,28 @@ export async function settleAll() {
         "UPDATE bets SET status = ?, payout = ?, settled_at = ? WHERE id = ? AND status = 'pending'",
         r, payout, now, b.id,
       );
-      if (claimed.changes === 1 && payout) await credit(b.league_id, b.user_id, b.week, payout);
+      if (claimed.changes !== 1) return;
+      if (payout) await credit(b.league_id, b.user_id, b.week, payout);
+      const pick = describePick(b.market, b.selection, b.point);
+      const final = `${b.away} ${b.away_score}, ${b.home} ${b.home_score}`;
+      await notify(
+        b.user_id, "bet_result",
+        r === "won"
+          ? `✅ Your ${pick} bet won (+${(payout - b.stake).toLocaleString()} tokens) in ${b.league}. Final: ${final}`
+          : r === "push"
+            ? `↩️ Your ${pick} bet pushed in ${b.league}; ${b.stake} tokens back. Final: ${final}`
+            : `❌ Your ${pick} bet lost (−${b.stake.toLocaleString()} tokens) in ${b.league}. Final: ${final}`,
+        { link: `/rivalry/${b.league_id}` },
+      );
     });
   }
 
   // Open challenges nobody accepted before kickoff expire. Only older challenges took the
   // challenger's tokens up front (escrowed = 1), so only those need a refund.
-  const stale = await all<{ id: number; league_id: number; challenger_id: number; week: string; challenger_stake: number; escrowed: number }>(
+  const stale = await all<{
+    id: number; league_id: number; challenger_id: number; week: string; challenger_stake: number; escrowed: number;
+    market: MarketKey; selection: string; point: number | null;
+  }>(
     `SELECT c.* FROM challenges c JOIN games g ON g.id = c.game_id
      WHERE c.status = 'open' AND g.commence_time <= ?`,
     now,
@@ -436,7 +452,13 @@ export async function settleAll() {
         "UPDATE challenges SET status = 'expired', settled_at = ? WHERE id = ? AND status = 'open'",
         now, c.id,
       );
-      if (claimed.changes === 1 && c.escrowed) await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
+      if (claimed.changes !== 1) return;
+      if (c.escrowed) await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
+      await notify(
+        c.challenger_id, "challenge_expired",
+        `⌛ Nobody took your ${describePick(c.market, c.selection, c.point)} challenge before kickoff, so it expired.`,
+        { link: `/rivalry/${c.league_id}` },
+      );
     });
   }
 
@@ -446,14 +468,19 @@ export async function settleAll() {
     point: number | null; challenger_id: number; opponent_id: number;
     challenger_stake: number; opponent_stake: number;
     home: string; home_score: number; away_score: number;
+    challenger_name: string; opponent_name: string;
   }>(
-    `SELECT c.*, g.home, g.home_score, g.away_score FROM challenges c
-     JOIN games g ON g.id = c.game_id
+    `SELECT c.*, g.home, g.home_score, g.away_score,
+       uc.display_name AS challenger_name, uo.display_name AS opponent_name
+     FROM challenges c JOIN games g ON g.id = c.game_id
+     JOIN users uc ON uc.id = c.challenger_id JOIN users uo ON uo.id = c.opponent_id
      WHERE c.status = 'accepted' AND g.completed = 1`,
   );
   for (const c of chs) {
     await tx(async () => {
       const r = grade(c, c.market, c.selection, c.point);
+      const pick = describePick(c.market, c.selection, c.point);
+      const link = `/rivalry/${c.league_id}`;
       if (r === "push") {
         const claimed = await run(
           "UPDATE challenges SET status = 'push', settled_at = ? WHERE id = ? AND status = 'accepted'",
@@ -462,6 +489,9 @@ export async function settleAll() {
         if (claimed.changes === 1) {
           await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
           await credit(c.league_id, c.opponent_id, c.week, c.opponent_stake);
+          for (const uid of [c.challenger_id, c.opponent_id]) {
+            await notify(uid, "challenge_result", `↩️ Your ${pick} head-to-head pushed; stakes returned.`, { link });
+          }
         }
       } else {
         const winner = r === "won" ? c.challenger_id : c.opponent_id;
@@ -470,7 +500,12 @@ export async function settleAll() {
           winner, now, c.id,
         );
         if (claimed.changes === 1) {
-          await credit(c.league_id, winner, c.week, c.challenger_stake + c.opponent_stake);
+          const pot = c.challenger_stake + c.opponent_stake;
+          await credit(c.league_id, winner, c.week, pot);
+          const loser = winner === c.challenger_id ? c.opponent_id : c.challenger_id;
+          const name = (id: number) => (id === c.challenger_id ? c.challenger_name : c.opponent_name);
+          await notify(winner, "challenge_result", `🏆 You beat ${name(loser)} head-to-head (${pick}) and took the ${pot}-token pot!`, { link });
+          await notify(loser, "challenge_result", `💀 ${name(winner)} won your head-to-head (${pick}). Get ’em next time.`, { link });
         }
       }
     });

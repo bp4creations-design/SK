@@ -5,7 +5,8 @@ import { requireUser } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { ensureWallet, getLeague, isMember, pastWinners, seasonWins, standings } from "@/lib/leagues";
 import { isMock, syncGames } from "@/lib/odds";
-import { describePick, formatPrice, otherPick, type MarketKey } from "@/lib/odds-math";
+import { cashOutOffer, describePick, formatPrice, otherPick, type MarketKey } from "@/lib/odds-math";
+import { CashOutButton } from "@/components/CashOutButton";
 import { requestNow, weekEnds, weekKey, weekLabel } from "@/lib/week";
 import { respondChallenge, shareWin, simulateFinish } from "../../actions";
 import { LocalTime, SubmitButton } from "@/components/ui";
@@ -17,7 +18,7 @@ type BetRow = {
   id: number; user_id: number; league_id: number; game_id: string; display_name: string; market: MarketKey; selection: string;
   point: number | null; price: number; stake: number; status: string; payout: number;
   home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
-  settled_at: number | null;
+  settled_at: number | null; markets: string;
 };
 
 type ChallengeRow = {
@@ -44,7 +45,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const table = await standings(league, week);
 
   const bets = await all<BetRow>(
-    `SELECT b.*, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score
+    `SELECT b.*, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score, g.markets
      FROM bets b JOIN users u ON u.id = b.user_id JOIN games g ON g.id = b.game_id
      WHERE b.league_id = ? AND b.week = ? ORDER BY b.created_at DESC LIMIT 100`,
     league.id, week,
@@ -226,10 +227,13 @@ const STATUS_STYLE: Record<string, string> = {
   lost: "bg-loss/15 text-loss",
   push: "bg-muted/15 text-muted",
   pending: "bg-gold/15 text-gold",
+  cashed: "bg-brand/15 text-brand",
 };
 
 function BetItem({ b, mine, now }: { b: BetRow; mine?: boolean; now: number }) {
-  const live = b.status === "pending" && b.commence_time <= now;
+  const started = b.commence_time <= now;
+  const live = b.status === "pending" && started;
+  const offer = mine && b.status === "pending" && !started ? cashOutOffer(b, JSON.parse(b.markets)) : null;
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm">
       <span className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${STATUS_STYLE[b.status]}`}>
@@ -244,11 +248,22 @@ function BetItem({ b, mine, now }: { b: BetRow; mine?: boolean; now: number }) {
           {b.away} @ {b.home} · <LocalTime t={b.commence_time} />
           <Score b={b} />
         </div>
+        {b.status === "pending" && (
+          <div className="text-xs text-muted">
+            🔒 Locked in{started ? " until it settles" : mine ? ": no cancels, but you can cash out before kickoff" : ""}
+          </div>
+        )}
       </div>
       <div className="tabular text-right">
         <div>{b.stake.toLocaleString()} 🪙</div>
         {b.status === "won" && <div className="text-xs text-win">+{(b.payout - b.stake).toLocaleString()}</div>}
+        {b.status === "cashed" && (
+          <div className={`text-xs ${b.payout >= b.stake ? "text-win" : "text-loss"}`}>
+            cashed {b.payout.toLocaleString()} ({b.payout >= b.stake ? "+" : "−"}{Math.abs(b.payout - b.stake).toLocaleString()})
+          </div>
+        )}
       </div>
+      {offer !== null && <CashOutButton betId={b.id} offer={offer} stake={b.stake} />}
       {b.status === "pending" && <SimFinal leagueId={b.league_id} gameId={b.game_id} />}
       {mine && b.status === "won" && (
         <form action={shareWin}>
@@ -302,6 +317,9 @@ function ChallengeItem({ c, me, now }: { c: ChallengeRow; me: number; now: numbe
       </div>
       {c.status === "open" && (
         <div className="text-xs text-muted">No house edge · tokens come out of both balances only when it’s accepted</div>
+      )}
+      {c.status === "accepted" && (
+        <div className="text-xs text-muted">🔒 Locked in: accepted bets can’t be cancelled by either side.</div>
       )}
       {c.status === "void" && (
         <div className="text-xs text-muted">Called off: {c.challenger} didn’t have enough tokens left when it was accepted.</div>

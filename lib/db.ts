@@ -172,6 +172,16 @@ UPDATE team_members tm SET role = CASE WHEN tm.user_id = t.created_by THEN 'owne
   FROM teams t WHERE t.id = tm.team_id AND tm.role IS NULL;
 ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escrowed INTEGER;
 UPDATE challenges SET escrowed = CASE WHEN status = 'open' THEN 1 ELSE 0 END WHERE escrowed IS NULL;
+CREATE TABLE IF NOT EXISTS notifications (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  actor_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  link TEXT,
+  created_at DOUBLE PRECISION NOT NULL,
+  read_at DOUBLE PRECISION
+);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_bets_game ON bets(game_id, status);
 CREATE INDEX IF NOT EXISTS idx_ch_game ON challenges(game_id, status);
@@ -183,6 +193,7 @@ CREATE INDEX IF NOT EXISTS idx_likes_user ON post_likes(user_id);
 CREATE INDEX IF NOT EXISTS idx_posts_team ON posts(team_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_follows_followee ON follows(followee_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
 
 -- Supabase exposes the public schema through its REST API. Row Level Security
 -- with no policies blocks that API entirely; this app connects as the database
@@ -203,6 +214,7 @@ ALTER TABLE reposts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE teams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
 `;
 
 // ------------------------------------------------------------------ drivers

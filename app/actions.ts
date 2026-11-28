@@ -9,6 +9,7 @@ import { credit, debit, ensureWallet, getLeague, isMember } from "@/lib/leagues"
 import { getGame, mockFinishNow, syncGames } from "@/lib/odds";
 import {
   bookPayout,
+  cashOutOffer,
   describePick,
   noVigProbs,
   opponentStake,
@@ -26,6 +27,7 @@ import {
   teamJoinable,
   teamVisible,
 } from "@/lib/teams";
+import { notify, notifyRivalry, type NotificationType } from "@/lib/notify";
 import { saveImage } from "@/lib/uploads";
 import { weekKey } from "@/lib/week";
 
@@ -129,11 +131,12 @@ export async function toggleLike(fd: FormData) {
   if (Number.isNaN(postId)) return;
   const removed = await run("DELETE FROM post_likes WHERE post_id = ? AND user_id = ?", postId, user.id);
   if (!removed.changes) {
-    await run(
+    const added = await run(
       `INSERT INTO post_likes (post_id, user_id, created_at) SELECT p.id, ?, ? ${VISIBLE_POST}
        ON CONFLICT DO NOTHING`,
       user.id, Date.now(), postId, user.id,
     );
+    if (added.changes) await notifyPostAuthor(postId, user.id, "like", "gave your post 🔥");
   }
   revalidateFeeds();
 }
@@ -142,17 +145,28 @@ export async function toggleLike(fd: FormData) {
 const VISIBLE_POST = `FROM posts p LEFT JOIN teams t ON t.id = p.team_id
   WHERE p.id = ? AND (t.id IS NULL OR ${teamVisible("t")})`;
 
+async function notifyPostAuthor(postId: number, actorId: number, type: NotificationType, what: string) {
+  const p = await one<{ user_id: number; username: string; body: string }>(
+    "SELECT p.user_id, u.username, p.body FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?",
+    postId,
+  );
+  if (!p) return;
+  const snippet = p.body.length > 50 ? `${p.body.slice(0, 50)}…` : p.body;
+  await notify(p.user_id, type, `${what}: “${snippet}”`, { actorId, link: `/u/${p.username}` });
+}
+
 export async function toggleRepost(fd: FormData) {
   const user = await requireUser();
   const postId = int(fd, "post_id");
   if (Number.isNaN(postId)) return;
   const removed = await run("DELETE FROM reposts WHERE post_id = ? AND user_id = ?", postId, user.id);
   if (!removed.changes) {
-    await run(
+    const added = await run(
       `INSERT INTO reposts (post_id, user_id, created_at) SELECT p.id, ?, ? ${VISIBLE_POST}
        ON CONFLICT DO NOTHING`,
       user.id, Date.now(), postId, user.id,
     );
+    if (added.changes) await notifyPostAuthor(postId, user.id, "repost", "reposted your post");
   }
   revalidateFeeds();
 }
@@ -165,11 +179,14 @@ export async function toggleFollow(fd: FormData) {
   if (Number.isNaN(target) || target === user.id) return;
   const removed = await run("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?", user.id, target);
   if (!removed.changes) {
-    await run(
+    const added = await run(
       `INSERT INTO follows (follower_id, followee_id, created_at) SELECT ?, id, ? FROM users WHERE id = ?
        ON CONFLICT DO NOTHING`,
       user.id, Date.now(), target,
     );
+    if (added.changes) {
+      await notify(target, "follow", "started following you", { actorId: user.id, link: `/u/${user.username}` });
+    }
   }
   revalidateFeeds();
 }
@@ -267,8 +284,12 @@ export async function setTeamRole(fd: FormData) {
   const target = int(fd, "user_id");
   const role = str(fd, "role");
   if (Number.isNaN(target) || target === mod.user.id) return;
+  const slug = (await one<{ slug: string }>("SELECT slug FROM teams WHERE id = ?", mod.teamId))?.slug;
   if (role === "mod") {
-    await run("UPDATE team_members SET role = 'mod' WHERE team_id = ? AND user_id = ? AND role = 'member'", mod.teamId, target);
+    const r = await run("UPDATE team_members SET role = 'mod' WHERE team_id = ? AND user_id = ? AND role = 'member'", mod.teamId, target);
+    if (r.changes) {
+      await notify(target, "team_role", `made you a 🛡️ moderator of t/${slug}`, { actorId: mod.user.id, link: `/teams/${slug}` });
+    }
   } else if (role === "member" && mod.role === "owner") {
     await run("UPDATE team_members SET role = 'member' WHERE team_id = ? AND user_id = ? AND role = 'mod'", mod.teamId, target);
   }
@@ -285,6 +306,8 @@ export async function transferTeam(fd: FormData) {
     const moved = await run("UPDATE team_members SET role = 'owner' WHERE team_id = ? AND user_id = ?", mod.teamId, target);
     if (moved.changes) {
       await run("UPDATE team_members SET role = 'mod' WHERE team_id = ? AND user_id = ?", mod.teamId, mod.user.id);
+      const slug = (await one<{ slug: string }>("SELECT slug FROM teams WHERE id = ?", mod.teamId))?.slug;
+      await notify(target, "team_role", `made you the 👑 owner of t/${slug}`, { actorId: mod.user.id, link: `/teams/${slug}` });
     }
   });
   revalidateFeeds();
@@ -345,10 +368,13 @@ export async function addComment(fd: FormData) {
   const postId = int(fd, "post_id");
   const body = str(fd, "body").slice(0, 500);
   if (!body || Number.isNaN(postId)) return;
-  await run(
+  const added = await run(
     `INSERT INTO comments (post_id, user_id, body, created_at) SELECT p.id, ?, ?, ? ${VISIBLE_POST}`,
     user.id, body, Date.now(), postId, user.id,
   );
+  if (added.changes) {
+    await notifyPostAuthor(postId, user.id, "comment", `commented “${body.length > 60 ? `${body.slice(0, 60)}…` : body}” on your post`);
+  }
   revalidateFeeds();
 }
 
@@ -410,7 +436,7 @@ export async function joinLeague(_: FormState, fd: FormData): Promise<FormState>
     code,
   );
   if (!league) return { error: "No rivalry with that invite code." };
-  await tx(async () => {
+  const isNew = await tx(async () => {
     const joined = await run(
       "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
       league.id, user.id, Date.now(),
@@ -424,7 +450,14 @@ export async function joinLeague(_: FormState, fd: FormData): Promise<FormState>
         user.id, Date.now(), slug,
       );
     }
+    return joined.changes > 0;
   });
+  if (isNew) {
+    await notifyRivalry(league.id, user.id, "rivalry_join", `joined ${league.name}`, {
+      actorId: user.id,
+      link: `/rivalry/${league.id}`,
+    });
+  }
   revalidateFeeds();
   redirect(`/rivalry/${league.id}`);
 }
@@ -480,6 +513,47 @@ export async function placeBet(_: FormState, fd: FormData): Promise<FormState> {
   }
 }
 
+/**
+ * Pre-game cash out of a bet against the book. The server prices it from the current
+ * line; if that's lower than the offer the user saw, nothing happens and they see the new price.
+ */
+export async function cashOutBet(_: FormState, fd: FormData): Promise<FormState> {
+  try {
+    const user = await requireUser();
+    await syncGames();
+    const betId = int(fd, "bet_id");
+    const expected = int(fd, "expected");
+    const b = await one<{
+      id: number; league_id: number; user_id: number; week: string; game_id: string; status: string;
+      market: MarketKey; selection: string; point: number | null; price: number; stake: number;
+    }>("SELECT * FROM bets WHERE id = ?", betId);
+    if (!b || b.user_id !== user.id) throw new UserError("Bet not found.");
+    if (b.status !== "pending") throw new UserError("This bet is already settled.");
+    const game = await getGame(b.game_id);
+    if (!game || game.commence_time <= Date.now() || game.completed) {
+      throw new UserError("🔒 The game has started, so this bet is locked in until it settles.");
+    }
+    const offer = cashOutOffer(b, game.markets);
+    if (offer === null) throw new UserError("Cash out isn’t available: that exact line is off the board right now.");
+    if (!Number.isNaN(expected) && offer < expected) {
+      throw new UserError(`The line moved. The offer is now ${offer} tokens. Tap again to take it.`);
+    }
+    await tx(async () => {
+      const claimed = await run(
+        "UPDATE bets SET status = 'cashed', payout = ?, settled_at = ? WHERE id = ? AND status = 'pending'",
+        offer, Date.now(), b.id,
+      );
+      if (claimed.changes !== 1) throw new UserError("This bet is already settled.");
+      await credit(b.league_id, b.user_id, b.week, offer);
+    });
+    revalidatePath(`/rivalry/${b.league_id}`, "layout");
+    const diff = offer - b.stake;
+    return { ok: `Cashed out for ${offer} tokens (${diff >= 0 ? "+" : "−"}${Math.abs(diff)}).` };
+  } catch (e) {
+    return userMessage(e);
+  }
+}
+
 export async function createChallenge(_: FormState, fd: FormData): Promise<FormState> {
   try {
     const { user, league, game, market, outcomes, idx, outcome, stake } = await loadBetContext(fd);
@@ -504,6 +578,17 @@ export async function createChallenge(_: FormState, fd: FormData): Promise<FormS
       league.id, week, game.id, market, outcome.name, outcome.point ?? null, fair,
       user.id, opponentId, stake, oppStake, Date.now(),
     );
+    const theirSide = otherPick(market, outcome.name, outcome.point ?? null, game.home, game.away);
+    const offer = `${theirSide} for ${oppStake} tokens (they risk ${stake}) in ${league.name}, ${game.away} @ ${game.home}`;
+    const link = `/rivalry/${league.id}`;
+    if (opponentId !== null) {
+      await notify(opponentId, "challenge_offer", `challenged you 🥊: take ${offer}`, { actorId: user.id, link });
+    } else {
+      await notifyRivalry(league.id, user.id, "challenge_open", `posted an open challenge 🥊: take ${offer}`, {
+        actorId: user.id,
+        link,
+      });
+    }
     revalidatePath(`/rivalry/${league.id}`, "layout");
     return {
       ok: `Challenge sent: you take ${describePick(market, outcome.name, outcome.point)} for ${stake}, they risk ${oppStake}. Winner takes ${stake + oppStake}. Your tokens stay put until it’s accepted.`,
@@ -522,6 +607,7 @@ export async function respondChallenge(fd: FormData) {
   const c = await one<{
     id: number; league_id: number; week: string; game_id: string; status: string; escrowed: number;
     challenger_id: number; opponent_id: number | null; challenger_stake: number; opponent_stake: number;
+    market: MarketKey; selection: string; point: number | null;
   }>("SELECT * FROM challenges WHERE id = ?", id);
   if (!c || c.status !== "open") return;
   const league = await getLeague(c.league_id);
@@ -529,6 +615,7 @@ export async function respondChallenge(fd: FormData) {
   const game = await getGame(c.game_id);
 
   let challengerShort = false;
+  let outcome: "accepted" | "cancelled" | "declined" | null = null;
   try {
     await tx(async () => {
       if (action === "accept") {
@@ -553,6 +640,7 @@ export async function respondChallenge(fd: FormData) {
         );
         // Someone else got there first: roll back both debits.
         if (claimed.changes !== 1) throw new UserError("Challenge already taken.");
+        outcome = "accepted";
       } else if (
         (action === "cancel" && user.id === c.challenger_id) ||
         (action === "decline" && user.id === c.opponent_id)
@@ -565,14 +653,38 @@ export async function respondChallenge(fd: FormData) {
         if (claimed.changes === 1 && c.escrowed) {
           await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
         }
+        if (claimed.changes === 1) outcome = action === "cancel" ? "cancelled" : "declined";
       }
     });
   } catch (e) {
     if (!(e instanceof UserError)) throw e;
   }
+
+  const pick = describePick(c.market, c.selection, c.point);
+  const link = `/rivalry/${c.league_id}`;
   if (challengerShort) {
     // The challenger spent the tokens elsewhere, so this challenge can't happen.
-    await run("UPDATE challenges SET status = 'void', settled_at = ? WHERE id = ? AND status = 'open'", Date.now(), c.id);
+    const voided = await run(
+      "UPDATE challenges SET status = 'void', settled_at = ? WHERE id = ? AND status = 'open'",
+      Date.now(), c.id,
+    );
+    if (voided.changes) {
+      await notify(
+        c.challenger_id, "challenge_void",
+        `tried to accept your ${pick} challenge, but you no longer had ${c.challenger_stake} tokens, so it was voided`,
+        { actorId: user.id, link },
+      );
+    }
+  } else if (outcome === "accepted") {
+    await notify(
+      c.challenger_id, "challenge_accepted",
+      `accepted your ${pick} challenge. 🔒 Locked in: ${c.challenger_stake + c.opponent_stake}-token pot`,
+      { actorId: user.id, link },
+    );
+  } else if (outcome === "declined") {
+    await notify(c.challenger_id, "challenge_declined", `declined your ${pick} challenge`, { actorId: user.id, link });
+  } else if (outcome === "cancelled" && c.opponent_id !== null) {
+    await notify(c.opponent_id, "challenge_cancelled", `called off their ${pick} challenge to you`, { actorId: user.id, link });
   }
   revalidatePath(`/rivalry/${c.league_id}`, "layout");
 }
