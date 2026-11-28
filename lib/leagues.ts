@@ -92,7 +92,7 @@ export async function standings(league: League, week = weekKey()): Promise<Stand
           WHERE b.league_id = m.league_id AND b.user_id = u.id AND b.week = ? AND b.status = 'pending') AS bets_risk,
        (SELECT COALESCE(SUM(CASE WHEN c.challenger_id = u.id THEN c.challenger_stake ELSE c.opponent_stake END),0)::int
           FROM challenges c WHERE c.league_id = m.league_id AND c.week = ?
-          AND (c.challenger_id = u.id AND c.status IN ('open','accepted')
+          AND (c.challenger_id = u.id AND (c.status = 'accepted' OR c.status = 'open' AND c.escrowed = 1)
                OR c.opponent_id = u.id AND c.status = 'accepted')) AS ch_risk,
        (SELECT COUNT(*)::int FROM results r WHERE r.user_id = u.id AND r.status = 'won') AS w,
        (SELECT COUNT(*)::int FROM results r WHERE r.user_id = u.id AND r.status = 'lost') AS l,

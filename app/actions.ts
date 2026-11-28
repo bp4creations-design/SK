@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { endSession, hashPassword, requireUser, startSession, verifyPassword } from "@/lib/auth";
-import { one, run, tx } from "@/lib/db";
+import { all, one, run, tx } from "@/lib/db";
 import { credit, debit, ensureWallet, getLeague, isMember } from "@/lib/leagues";
 import { getGame, mockFinishNow, syncGames } from "@/lib/odds";
 import {
@@ -206,15 +206,33 @@ export async function leaveLeague(_: FormState, fd: FormData): Promise<FormState
   const action = await one<{ n: number }>(
     `SELECT (
        (SELECT COUNT(*) FROM bets WHERE league_id = ? AND user_id = ? AND status = 'pending') +
-       (SELECT COUNT(*) FROM challenges WHERE league_id = ? AND status IN ('open','accepted')
-          AND (challenger_id = ? OR (opponent_id = ? AND status = 'accepted')))
+       (SELECT COUNT(*) FROM challenges WHERE league_id = ? AND status = 'accepted'
+          AND (challenger_id = ? OR opponent_id = ?))
      )::int AS n`,
     leagueId, user.id, leagueId, user.id, user.id,
   );
   if (action && action.n > 0) {
-    return { error: "You still have bets or challenges in play here. Leave once they settle (or cancel open challenges)." };
+    return { error: "You still have bets or accepted challenges in play here. You can leave once they settle." };
   }
-  await run("DELETE FROM league_members WHERE league_id = ? AND user_id = ?", leagueId, user.id);
+  await tx(async () => {
+    // Call off your open challenges (refunding any that took tokens under the old rule)
+    // and decline ones sent to you.
+    const mine = await all<{ id: number; week: string; challenger_stake: number; escrowed: number }>(
+      `UPDATE challenges SET status = 'cancelled', settled_at = ?
+       WHERE league_id = ? AND challenger_id = ? AND status = 'open'
+       RETURNING id, week, challenger_stake, escrowed`,
+      Date.now(), leagueId, user.id,
+    );
+    for (const c of mine) if (c.escrowed) await credit(leagueId, user.id, c.week, c.challenger_stake);
+    const toMe = await all<{ challenger_id: number; week: string; challenger_stake: number; escrowed: number }>(
+      `UPDATE challenges SET status = 'declined', settled_at = ?
+       WHERE league_id = ? AND opponent_id = ? AND status = 'open'
+       RETURNING challenger_id, week, challenger_stake, escrowed`,
+      Date.now(), leagueId, user.id,
+    );
+    for (const c of toMe) if (c.escrowed) await credit(leagueId, c.challenger_id, c.week, c.challenger_stake);
+    await run("DELETE FROM league_members WHERE league_id = ? AND user_id = ?", leagueId, user.id);
+  });
   revalidateFeeds();
   redirect("/rivalry");
 }
@@ -356,20 +374,18 @@ export async function createChallenge(_: FormState, fd: FormData): Promise<FormS
     const fair = noVigProbs(outcomes)[idx];
     const oppStake = opponentStake(stake, fair);
     const week = weekKey();
-    await tx(async () => {
-      await ensureWallet(league, user.id, week);
-      if (!(await debit(league.id, user.id, week, stake))) throw new UserError("Not enough tokens this week.");
-      await run(
-        `INSERT INTO challenges (league_id, week, game_id, market, selection, point, fair_prob,
-           challenger_id, opponent_id, challenger_stake, opponent_stake, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        league.id, week, game.id, market, outcome.name, outcome.point ?? null, fair,
-        user.id, opponentId, stake, oppStake, Date.now(),
-      );
-    });
+    // Tokens stay in the challenger's balance until someone accepts; just check they have enough now.
+    if ((await ensureWallet(league, user.id, week)) < stake) throw new UserError("Not enough tokens this week.");
+    await run(
+      `INSERT INTO challenges (league_id, week, game_id, market, selection, point, fair_prob,
+         challenger_id, opponent_id, challenger_stake, opponent_stake, escrowed, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      league.id, week, game.id, market, outcome.name, outcome.point ?? null, fair,
+      user.id, opponentId, stake, oppStake, Date.now(),
+    );
     revalidatePath(`/rivalry/${league.id}`, "layout");
     return {
-      ok: `Challenge sent: you take ${describePick(market, outcome.name, outcome.point)} for ${stake}, they risk ${oppStake}. Winner takes ${stake + oppStake}.`,
+      ok: `Challenge sent: you take ${describePick(market, outcome.name, outcome.point)} for ${stake}, they risk ${oppStake}. Winner takes ${stake + oppStake}. Your tokens stay put until it’s accepted.`,
     };
   } catch (e) {
     return userMessage(e);
@@ -383,7 +399,7 @@ export async function respondChallenge(fd: FormData) {
   const action = str(fd, "action");
   if (Number.isNaN(id)) return;
   const c = await one<{
-    id: number; league_id: number; week: string; game_id: string; status: string;
+    id: number; league_id: number; week: string; game_id: string; status: string; escrowed: number;
     challenger_id: number; opponent_id: number | null; challenger_stake: number; opponent_stake: number;
   }>("SELECT * FROM challenges WHERE id = ?", id);
   if (!c || c.status !== "open") return;
@@ -391,19 +407,30 @@ export async function respondChallenge(fd: FormData) {
   if (!league || !(await isMember(league.id, user.id))) return;
   const game = await getGame(c.game_id);
 
+  let challengerShort = false;
   try {
     await tx(async () => {
       if (action === "accept") {
         if (user.id === c.challenger_id) return;
         if (c.opponent_id !== null && c.opponent_id !== user.id) return;
         if (!game || game.commence_time <= Date.now()) return;
+        // Both stakes come out together, only now that the bet is on.
+        if (!c.escrowed) {
+          await ensureWallet(league, c.challenger_id, c.week);
+          if (!(await debit(league.id, c.challenger_id, c.week, c.challenger_stake))) {
+            challengerShort = true;
+            throw new UserError("Challenger no longer has enough tokens.");
+          }
+        }
         await ensureWallet(league, user.id, c.week);
-        if (!(await debit(league.id, user.id, c.week, c.opponent_stake))) return;
+        if (!(await debit(league.id, user.id, c.week, c.opponent_stake))) {
+          throw new UserError("You don't have enough tokens for this one.");
+        }
         const claimed = await run(
-          "UPDATE challenges SET status = 'accepted', opponent_id = ? WHERE id = ? AND status = 'open'",
+          "UPDATE challenges SET status = 'accepted', opponent_id = ?, escrowed = 1 WHERE id = ? AND status = 'open'",
           user.id, c.id,
         );
-        // Someone else got there first: roll back the debit.
+        // Someone else got there first: roll back both debits.
         if (claimed.changes !== 1) throw new UserError("Challenge already taken.");
       } else if (
         (action === "cancel" && user.id === c.challenger_id) ||
@@ -413,11 +440,18 @@ export async function respondChallenge(fd: FormData) {
           "UPDATE challenges SET status = ?, settled_at = ? WHERE id = ? AND status = 'open'",
           action === "cancel" ? "cancelled" : "declined", Date.now(), c.id,
         );
-        if (claimed.changes === 1) await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
+        // Only older challenges had their stake taken up front.
+        if (claimed.changes === 1 && c.escrowed) {
+          await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
+        }
       }
     });
   } catch (e) {
     if (!(e instanceof UserError)) throw e;
+  }
+  if (challengerShort) {
+    // The challenger spent the tokens elsewhere, so this challenge can't happen.
+    await run("UPDATE challenges SET status = 'void', settled_at = ? WHERE id = ? AND status = 'open'", Date.now(), c.id);
   }
   revalidatePath(`/rivalry/${c.league_id}`, "layout");
 }

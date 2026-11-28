@@ -37,6 +37,21 @@ export function noVigProbs(outcomes: Outcome[]) {
 }
 
 /**
+ * A fair win probability as American odds with no house edge.
+ * Returns null for a coin flip, shown as "EVEN".
+ */
+export function fairAmerican(p: number): number | null {
+  if (Math.abs(p - 0.5) < 0.005) return null;
+  const raw = p > 0.5 ? (-100 * p) / (1 - p) : (100 * (1 - p)) / p;
+  return Math.round(raw);
+}
+
+export function formatFair(p: number) {
+  const a = fairAmerican(p);
+  return a === null ? "EVEN" : formatPrice(a);
+}
+
+/**
  * Head-to-head: the challenger risks `stake` on a side with fair probability p.
  * The opponent risks enough that neither side has an edge: stake * (1 - p) / p.
  */

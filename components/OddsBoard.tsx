@@ -5,6 +5,7 @@ import { createChallenge, placeBet } from "@/app/actions";
 import {
   bookPayout,
   describePick,
+  formatFair,
   formatPoint,
   formatPrice,
   MARKET_LABEL,
@@ -27,6 +28,13 @@ type BoardGame = {
 };
 
 type Pick = { game: BoardGame; market: MarketKey; outcome: Outcome; index: number };
+type Mode = "book" | "h2h";
+
+/** Fair (no house edge) win probability for one side of a two-way market. */
+function fairProb(game: BoardGame, market: MarketKey, index: number) {
+  const outs = game.markets[market];
+  return outs && outs.length === 2 ? noVigProbs(outs)[index] : null;
+}
 
 export function OddsBoard({
   games,
@@ -41,6 +49,7 @@ export function OddsBoard({
 }) {
   const sports = useMemo(() => [...new Set(games.map((g) => g.sport))], [games]);
   const [sport, setSport] = useState<string>("All");
+  const [mode, setMode] = useState<Mode>("book");
   const [pick, setPick] = useState<Pick | null>(null);
   const slipRef = useRef<HTMLDivElement>(null);
   const choose = (p: Pick) => {
@@ -55,6 +64,24 @@ export function OddsBoard({
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
       <div className="grid content-start gap-3">
+        <div className="grid grid-cols-2 rounded-xl bg-card-2 p-1 text-sm">
+          {(["book", "h2h"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setMode(m)}
+              className={`rounded-lg py-2 ${mode === m ? (m === "h2h" ? "bg-win font-semibold text-black" : "bg-brand font-semibold text-white") : "text-muted"}`}
+            >
+              {m === "book" ? "Bet vs. the book" : "🥊 Head-to-head (no house edge)"}
+            </button>
+          ))}
+        </div>
+        {mode === "h2h" && (
+          <p className="rounded-xl border border-win/40 bg-win/10 px-3 py-2 text-sm">
+            <b className="text-win">House edge removed.</b> These are DraftKings’ lines with the book’s cut taken
+            out, so a −110 / −110 line is <b>EVEN</b> money. Your rival takes the other side and the winner takes the pot.
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           {["All", ...sports].map((s) => (
             <button
@@ -68,11 +95,18 @@ export function OddsBoard({
         </div>
         {shown.length === 0 && <p className="card p-6 text-muted">No upcoming games right now.</p>}
         {shown.map((g) => (
-          <GameRow key={g.id} game={g} selected={pick} onPick={choose} />
+          <GameRow key={g.id} game={g} mode={mode} selected={pick} onPick={choose} />
         ))}
       </div>
       <div ref={slipRef} className="scroll-mt-20 lg:sticky lg:top-20 lg:self-start">
-        <Slip pick={pick} leagueId={leagueId} balance={balance} friends={friends} onClear={() => setPick(null)} />
+        <Slip
+          pick={pick}
+          mode={mode}
+          leagueId={leagueId}
+          balance={balance}
+          friends={friends}
+          onClear={() => setPick(null)}
+        />
       </div>
     </div>
   );
@@ -80,10 +114,12 @@ export function OddsBoard({
 
 function GameRow({
   game,
+  mode,
   selected,
   onPick,
 }: {
   game: BoardGame;
+  mode: Mode;
   selected: Pick | null;
   onPick: (p: Pick) => void;
 }) {
@@ -95,7 +131,7 @@ function GameRow({
         <span className="rounded bg-card-2 px-1.5 py-0.5 font-semibold">{game.sport}</span>
         <LocalTime t={game.commence_time} />
       </div>
-      <div className="grid grid-cols-[minmax(0,1fr)_repeat(3,62px)] sm:grid-cols-[minmax(0,1fr)_repeat(3,88px)] items-center gap-1.5 text-sm">
+      <div className="grid grid-cols-[minmax(0,1fr)_repeat(3,62px)] items-center gap-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_repeat(3,88px)]">
         <div />
         {cols.map((m) => (
           <div key={m} className="text-center text-[11px] uppercase tracking-wide text-muted">{MARKET_LABEL[m]}</div>
@@ -117,12 +153,14 @@ function GameRow({
                 : -1;
               const o = index >= 0 ? outs![index] : undefined;
               if (!o) return <div key={m} className="rounded-lg bg-card-2/50 py-2 text-center text-muted">–</div>;
+              const fair = mode === "h2h" ? fairProb(game, m, index) : null;
               const isSel =
                 selected?.game.id === game.id && selected.market === m && selected.outcome.name === o.name;
               return (
                 <button
                   key={m}
                   onClick={() => onPick({ game, market: m, outcome: o, index })}
+                  title={fair != null ? `DraftKings ${formatPrice(o.price)} · fair ${formatFair(fair)}` : undefined}
                   className={`tabular rounded-lg border py-1.5 text-center leading-tight transition ${
                     isSel ? "border-win bg-win/15" : "border-line bg-card-2 hover:border-brand"
                   }`}
@@ -133,7 +171,9 @@ function GameRow({
                       {formatPoint(m, o.point)}
                     </div>
                   )}
-                  <div className="font-semibold">{formatPrice(o.price)}</div>
+                  <div className={`font-semibold ${fair != null ? "text-win" : ""}`}>
+                    {fair != null ? formatFair(fair) : formatPrice(o.price)}
+                  </div>
                 </button>
               );
             })}
@@ -150,18 +190,19 @@ function Row({ children }: { children: React.ReactNode }) {
 
 function Slip({
   pick,
+  mode,
   leagueId,
   balance,
   friends,
   onClear,
 }: {
   pick: Pick | null;
+  mode: Mode;
   leagueId: number;
   balance: number;
   friends: { id: number; display_name: string }[];
   onClear: () => void;
 }) {
-  const [mode, setMode] = useState<"book" | "h2h">("book");
   const [stake, setStake] = useState("100");
   const [opponent, setOpponent] = useState("");
   const [betState, betAction] = useActionState(placeBet, undefined);
@@ -174,27 +215,15 @@ function Slip({
   }, [betState, chState]);
 
   const n = Math.max(0, Math.floor(Number(stake) || 0));
-  const outcomes = pick?.game.markets[pick.market];
-  const fair = pick && outcomes && outcomes.length === 2 ? noVigProbs(outcomes)[pick.index] : null;
+  const fair = pick ? fairProb(pick.game, pick.market, pick.index) : null;
+  const theirStake = fair != null ? opponentStake(Math.max(1, n), fair) : 0;
+  const bookWin = pick ? bookPayout(n, pick.outcome.price) - n : 0;
 
   return (
     <div className="card grid gap-3 p-4">
       <div className="flex items-center justify-between">
-        <h2 className="font-bold">Bet slip</h2>
+        <h2 className="font-bold">{mode === "book" ? "Bet slip" : "Challenge slip 🥊"}</h2>
         <span className="tabular text-sm text-gold">{balance.toLocaleString()} 🪙 available</span>
-      </div>
-
-      <div className="grid grid-cols-2 rounded-lg bg-card-2 p-1 text-sm">
-        {(["book", "h2h"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setMode(m)}
-            className={`rounded-md py-1.5 ${mode === m ? "bg-brand font-semibold text-white" : "text-muted"}`}
-          >
-            {m === "book" ? "vs. the book" : "Challenge a friend"}
-          </button>
-        ))}
       </div>
 
       {!pick ? (
@@ -202,8 +231,8 @@ function Slip({
           Tap a line to add it to your slip.
           <span className="mt-2 block text-xs">
             {mode === "book"
-              ? "You get paid at DraftKings odds. Bet as much of your weekly tokens as you want."
-              : "Your friend takes the other side. The house edge is removed, so the stakes are set by the fair odds and the winner takes the whole pot."}
+              ? "You get paid at DraftKings odds, house edge included."
+              : "No house edge: you and your rival bet at fair odds and the winner takes the whole pot. Your tokens aren’t taken until someone accepts."}
           </span>
         </p>
       ) : (
@@ -222,11 +251,14 @@ function Slip({
               <button type="button" onClick={onClear} className="text-muted hover:text-foreground" aria-label="Remove pick">✕</button>
             </div>
             <div className="mt-1 text-xs text-muted">
-              {mode === "book" ? (
+              {mode === "book" || fair == null ? (
                 <>DraftKings {formatPrice(pick.outcome.price)}</>
-              ) : fair != null ? (
-                <>Fair win chance {(fair * 100).toFixed(1)}% (DK {formatPrice(pick.outcome.price)}, house edge removed)</>
-              ) : null}
+              ) : (
+                <>
+                  <b className="text-win">Fair {formatFair(fair)}</b> ({(fair * 100).toFixed(1)}% to win) · DraftKings{" "}
+                  {formatPrice(pick.outcome.price)}
+                </>
+              )}
             </div>
           </div>
 
@@ -256,14 +288,21 @@ function Slip({
           <div className="grid gap-1 rounded-lg bg-background/60 p-3 text-sm tabular">
             {mode === "book" ? (
               <>
-                <Line label="To win" value={`${(bookPayout(n, pick.outcome.price) - n).toLocaleString()} 🪙`} accent />
+                <Line label="To win" value={`${bookWin.toLocaleString()} 🪙`} accent />
                 <Line label="Total payout" value={`${bookPayout(n, pick.outcome.price).toLocaleString()} 🪙`} />
               </>
             ) : fair != null ? (
               <>
                 <Line label="They take" value={otherPick(pick.market, pick.outcome.name, pick.outcome.point ?? null, pick.game.home, pick.game.away)} />
-                <Line label="They risk" value={`${opponentStake(Math.max(1, n), fair).toLocaleString()} 🪙`} />
-                <Line label="Winner takes" value={`${(Math.max(1, n) + opponentStake(Math.max(1, n), fair)).toLocaleString()} 🪙`} accent />
+                <Line label="They risk" value={`${theirStake.toLocaleString()} 🪙`} />
+                <Line label="You win" value={`${theirStake.toLocaleString()} 🪙`} accent />
+                <div className="mt-1 border-t border-line pt-2 text-xs text-muted">
+                  Same {n.toLocaleString()} vs. the book would win only{" "}
+                  <b className="text-foreground">{bookWin.toLocaleString()}</b>
+                  {theirStake > bookWin ? (
+                    <> · head-to-head pays <b className="text-win">+{(theirStake - bookWin).toLocaleString()} more</b></>
+                  ) : null}
+                </div>
               </>
             ) : (
               <p className="text-loss">This line can’t be used for a head-to-head.</p>
@@ -273,6 +312,9 @@ function Slip({
           <SubmitButton pendingText="Locking in…">
             {mode === "book" ? "Place bet" : "Send challenge"}
           </SubmitButton>
+          {mode === "h2h" && (
+            <p className="-mt-1 text-center text-xs text-muted">Nothing leaves your balance until it’s accepted.</p>
+          )}
         </form>
       )}
       <FormMessage state={state} />

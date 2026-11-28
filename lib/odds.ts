@@ -423,8 +423,9 @@ export async function settleAll() {
     });
   }
 
-  // Open challenges nobody accepted before kickoff: refund the challenger.
-  const stale = await all<{ id: number; league_id: number; challenger_id: number; week: string; challenger_stake: number }>(
+  // Open challenges nobody accepted before kickoff expire. Only older challenges took the
+  // challenger's tokens up front (escrowed = 1), so only those need a refund.
+  const stale = await all<{ id: number; league_id: number; challenger_id: number; week: string; challenger_stake: number; escrowed: number }>(
     `SELECT c.* FROM challenges c JOIN games g ON g.id = c.game_id
      WHERE c.status = 'open' AND g.commence_time <= ?`,
     now,
@@ -435,7 +436,7 @@ export async function settleAll() {
         "UPDATE challenges SET status = 'expired', settled_at = ? WHERE id = ? AND status = 'open'",
         now, c.id,
       );
-      if (claimed.changes === 1) await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
+      if (claimed.changes === 1 && c.escrowed) await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
     });
   }
 

@@ -292,6 +292,12 @@ function ChallengeItem({ c, me, now }: { c: ChallengeRow; me: number; now: numbe
           <div className="tabular text-xs text-muted">risks {c.opponent_stake.toLocaleString()}</div>
         </div>
       </div>
+      {c.status === "open" && (
+        <div className="text-xs text-muted">No house edge · tokens come out of both balances only when it’s accepted</div>
+      )}
+      {c.status === "void" && (
+        <div className="text-xs text-muted">Called off: {c.challenger} didn’t have enough tokens left when it was accepted.</div>
+      )}
       {c.status === "settled" && (
         <div className="text-xs text-muted">🏆 {winnerName} took the {pot.toLocaleString()}-token pot</div>
       )}
@@ -314,7 +320,7 @@ function ChallengeItem({ c, me, now }: { c: ChallengeRow; me: number; now: numbe
           <form action={respondChallenge}>
             <input type="hidden" name="challenge_id" value={c.id} />
             <input type="hidden" name="action" value="cancel" />
-            <SubmitButton className="btn-ghost">Cancel &amp; refund</SubmitButton>
+            <SubmitButton className="btn-ghost">Cancel challenge</SubmitButton>
           </form>
         )}
         {c.status === "accepted" && <SimFinal leagueId={c.league_id} gameId={c.game_id} />}
