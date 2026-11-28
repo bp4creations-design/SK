@@ -9,6 +9,7 @@ import { Bell } from "@/components/Bell";
 import { Avatar } from "@/components/PostCard";
 import { unreadCount } from "@/lib/notify";
 import { LogoLockup } from "@/components/Logo";
+import { SearchIcon } from "@/components/SearchBox";
 import "./globals.css";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
@@ -46,6 +47,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               <>
                 <TopNav username={user.username} />
                 <div className="ml-auto flex items-center gap-3">
+                  <Link
+                    href="/search"
+                    aria-label="Search people and teams"
+                    className="flex items-center gap-2 rounded-full p-2 text-muted hover:text-foreground lg:border lg:border-line lg:bg-card-2 lg:py-1.5 lg:pl-3 lg:pr-5 lg:text-sm"
+                  >
+                    <SearchIcon />
+                    <span className="hidden lg:inline">Search</span>
+                  </Link>
                   <Bell initialCount={await unreadCount(user.id)} />
                   {/* On phones, Log out lives on your profile page. */}
                   <Link href={`/u/${user.username}`} className="hidden items-center gap-2 text-sm text-muted hover:text-foreground md:flex">
