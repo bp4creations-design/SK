@@ -56,7 +56,49 @@ export type Season = {
   /** A mid-season change to refill, waiting for challenge index refill_next_from. */
   refill_next: number | null;
   refill_next_from: number | null;
+  /** Days before a challenge starts that its games open for betting. -1 = any time, null = automatic. */
+  bet_lead_days: number | null;
 };
+
+export const BET_LEAD_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "Automatic: any time for 1-day challenges, otherwise when each challenge starts" },
+  { value: "0", label: "When each challenge starts" },
+  { value: "1", label: "1 day before each challenge" },
+  { value: "2", label: "2 days before each challenge" },
+  { value: "3", label: "3 days before each challenge" },
+  { value: "7", label: "1 week before each challenge" },
+  { value: "-1", label: "Any time once the season is set up" },
+];
+
+/** The setting with "automatic" resolved: -1 (any time) or a number of days. */
+export function betLeadDays(s: Pick<Season, "bet_lead_days" | "period_days">) {
+  return s.bet_lead_days ?? (s.period_days === 1 ? -1 : 0);
+}
+
+/** When challenge i opens for betting (ms). */
+export function bettingOpensAt(s: Season, i: number) {
+  const lead = betLeadDays(s);
+  return lead < 0 ? -Infinity : dayStarts(addDays(periodKey(s, i), -lead));
+}
+
+/** Which challenge an instant (a game's start) falls in, or null if outside the season. */
+export function challengeIndexAt(s: Season, t: number) {
+  const days = daysBetween(s.start_key, dayKey(t));
+  if (days < 0) return null;
+  const i = Math.floor(days / s.period_days);
+  return i < s.periods ? i : null;
+}
+
+/** Challenges you can bet on right now: not over yet, and open per the betting setting. */
+export function openChallenges(s: Season, now = Date.now()) {
+  const out: number[] = [];
+  for (let i = 0; i < s.periods; i++) {
+    if (dayStarts(periodKey(s, i + 1)) <= now) continue;
+    if (bettingOpensAt(s, i) > now) break;
+    out.push(i);
+  }
+  return out;
+}
 
 /** Tokens everyone starts challenge i (0-based) with. */
 export function challengeTokens(s: Season, i: number) {

@@ -1,5 +1,7 @@
 // Season settings inputs, shared by "Start a rivalry" and the owner's settings page.
 
+import { BET_LEAD_OPTIONS } from "@/lib/leagues";
+
 const LENGTHS: { days: number; label: string }[] = [
   { days: 1, label: "1 day" },
   { days: 2, label: "2 days" },
@@ -21,6 +23,7 @@ export function SeasonFields({
   periods = 10,
   bankroll = 1000,
   refill = null,
+  betLead = null,
   maxPeriods,
   minPeriods = 1,
   lockedExceptLength = false,
@@ -33,6 +36,8 @@ export function SeasonFields({
   bankroll?: number;
   /** Tokens for each new challenge after the first; null = same as bankroll. */
   refill?: number | null;
+  /** Days before each challenge that betting opens; -1 any time, null automatic. */
+  betLead?: number | null;
   maxPeriods: number;
   minPeriods?: number;
   /** A season in progress: only its length and the tokens for later challenges can change. */
@@ -77,6 +82,18 @@ export function SeasonFields({
         <span className="text-xs">
           Balances reset to this each new challenge. Leave blank to match the starting tokens.
           {locked && " The current challenge keeps what it started with."}
+        </span>
+      </label>
+      <label className="grid gap-1 text-sm text-muted">
+        Betting opens
+        <select name="bet_lead" defaultValue={betLead === null ? "" : String(betLead)}>
+          {BET_LEAD_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
+        <span className="text-xs">
+          Each bet counts toward the challenge its game is played in, so weeks stay separate. Opening early just lets
+          players get their picks in ahead of time.
         </span>
       </label>
     </div>

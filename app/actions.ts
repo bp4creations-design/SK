@@ -17,6 +17,9 @@ import {
 import { appUrl, buttonEmail, sendEmail } from "@/lib/mail";
 import { all, one, run, tx } from "@/lib/db";
 import {
+  BET_LEAD_OPTIONS,
+  bettingOpensAt,
+  challengeIndexAt,
   challengeTokens,
   credit,
   currentSeason,
@@ -26,6 +29,7 @@ import {
   isMember,
   lengthAdj,
   liveChallenge,
+  periodKey,
   periodName,
   SEASON_LIMITS,
   seasonEndKey,
@@ -611,7 +615,16 @@ function inviteCode() {
   return Array.from(crypto.randomBytes(6), (b) => alphabet[b % alphabet.length]).join("");
 }
 
-type SeasonForm = { startKey: string; periodDays: number; periods: number; bankroll: number; refill: number | null };
+type SeasonForm = {
+  startKey: string; periodDays: number; periods: number; bankroll: number; refill: number | null; betLead: number | null;
+};
+
+/** "Betting opens" choice: null = automatic, -1 = any time, else days before each challenge. */
+function parseBetLead(fd: FormData): number | null | { error: string } {
+  const v = str(fd, "bet_lead");
+  if (!BET_LEAD_OPTIONS.some((o) => o.value === v)) return { error: "Pick when betting opens." };
+  return v === "" ? null : Number(v);
+}
 
 /** Tokens for each new challenge after the first. Blank = same as the starting tokens (null). */
 function parseRefill(fd: FormData): number | null | { error: string } {
@@ -648,14 +661,16 @@ function parseSeasonForm(fd: FormData, earliest?: string): SeasonForm | { error:
   }
   const refill = parseRefill(fd);
   if (typeof refill === "object" && refill !== null) return refill;
-  return { startKey, periodDays, periods, bankroll, refill: refill === bankroll ? null : refill };
+  const betLead = parseBetLead(fd);
+  if (typeof betLead === "object" && betLead !== null) return betLead;
+  return { startKey, periodDays, periods, bankroll, refill: refill === bankroll ? null : refill, betLead };
 }
 
 async function insertSeason(leagueId: number, number: number, f: SeasonForm) {
   await run(
-    `INSERT INTO seasons (league_id, number, start_key, period_days, periods, bankroll, refill, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    leagueId, number, f.startKey, f.periodDays, f.periods, f.bankroll, f.refill, Date.now(),
+    `INSERT INTO seasons (league_id, number, start_key, period_days, periods, bankroll, refill, bet_lead_days, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    leagueId, number, f.startKey, f.periodDays, f.periods, f.bankroll, f.refill, f.betLead, Date.now(),
   );
   await run("UPDATE leagues SET weekly_bankroll = ? WHERE id = ?", f.bankroll, leagueId);
 }
@@ -698,12 +713,13 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
       const f = parseSeasonForm(fd, prev ? seasonEndKey(prev) : undefined);
       if ("error" in f) return f;
       const same = f.startKey === season.start_key && f.periodDays === season.period_days &&
-        f.periods === season.periods && f.bankroll === season.bankroll && f.refill === season.refill;
+        f.periods === season.periods && f.bankroll === season.bankroll && f.refill === season.refill &&
+        f.betLead === season.bet_lead_days;
       if (!same) {
         await run(
           `UPDATE seasons SET start_key = ?, period_days = ?, periods = ?, bankroll = ?, refill = ?,
-             refill_next = NULL, refill_next_from = NULL WHERE id = ?`,
-          f.startKey, f.periodDays, f.periods, f.bankroll, f.refill, season.id,
+             refill_next = NULL, refill_next_from = NULL, bet_lead_days = ? WHERE id = ?`,
+          f.startKey, f.periodDays, f.periods, f.bankroll, f.refill, f.betLead, season.id,
         );
         await run("UPDATE leagues SET weekly_bankroll = ? WHERE id = ?", f.bankroll, league.id);
         changed = `updated Season ${season.number}: ${describeSeason(f)}`;
@@ -735,6 +751,13 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
         if (periods > min) {
           changes.push(`set new challenges to start with ${next.toLocaleString()} tokens, from ${periodName(season, state.index + 1)} on`);
         }
+      }
+      // When betting opens only affects bets placed from now on, so it can change anytime.
+      const betLead = parseBetLead(fd);
+      if (typeof betLead === "object" && betLead !== null) return betLead;
+      if (betLead !== season.bet_lead_days) {
+        await run("UPDATE seasons SET bet_lead_days = ? WHERE id = ?", betLead, season.id);
+        changes.push(`changed when betting opens: ${BET_LEAD_OPTIONS.find((o) => o.value === (betLead === null ? "" : String(betLead)))!.label.toLowerCase()}`);
       }
       changed = changes.join(" and ") || null;
     }
@@ -854,17 +877,17 @@ async function loadBetContext(fd: FormData) {
   if (game.commence_time <= Date.now() || game.completed) {
     throw new UserError("That game has started. Betting is closed.");
   }
-  const { season, state, key: week } = await liveChallenge(league);
-  if (!week) {
-    throw new UserError(
-      state.status === "upcoming"
-        ? "The season hasn’t started yet. Betting opens when the first challenge begins."
-        : "This season is over. Betting opens again when the owner starts the next season.",
-    );
+  // A bet counts toward the challenge its game starts in, once that challenge is open for betting.
+  const { season, state } = await liveChallenge(league);
+  if (state.status === "over") {
+    throw new UserError("This season is over. Betting opens again when the owner starts the next season.");
   }
-  if (game.commence_time >= state.endsAt) {
-    throw new UserError(`That game starts after ${periodName(season, state.index)} ends. Only games starting before then count.`);
+  const ci = challengeIndexAt(season, game.commence_time);
+  if (ci === null) throw new UserError("That game isn’t during this season, so it can’t count.");
+  if (bettingOpensAt(season, ci) > Date.now()) {
+    throw new UserError(`Betting on ${periodName(season, ci)} games hasn’t opened yet.`);
   }
+  const week = periodKey(season, ci);
   const market = str(fd, "market") as MarketKey;
   const outcomes = game.markets[market];
   const selection = str(fd, "selection");
@@ -872,7 +895,7 @@ async function loadBetContext(fd: FormData) {
   if (!outcomes || idx < 0) throw new UserError("That line isn't available anymore.");
   const stake = int(fd, "stake");
   if (!(stake >= 1)) throw new UserError("Enter a whole number of tokens.");
-  return { user, league, game, market, outcomes, idx, outcome: outcomes[idx], stake, week, bankroll: challengeTokens(season, state.index) };
+  return { user, league, game, market, outcomes, idx, outcome: outcomes[idx], stake, week, bankroll: challengeTokens(season, ci) };
 }
 
 function userMessage(e: unknown): FormState {
@@ -1003,6 +1026,7 @@ export async function respondChallenge(fd: FormData) {
   if (!league || !(await isMember(league.id, user.id))) return;
   const game = await getGame(c.game_id);
   const live = await liveChallenge(league);
+  const ci = challengeIndexAt(live.season, game?.commence_time ?? 0);
 
   let challengerShort = false;
   let outcome: "accepted" | "cancelled" | "declined" | null = null;
@@ -1012,17 +1036,17 @@ export async function respondChallenge(fd: FormData) {
         if (user.id === c.challenger_id) return;
         if (c.opponent_id !== null && c.opponent_id !== user.id) return;
         if (!game || game.commence_time <= Date.now()) return;
-        // Head-to-heads only count toward the challenge they were made in.
-        if (live.key !== c.week) return;
+        // Head-to-heads count toward the challenge their game is in, which must still be this season's.
+        if (ci === null || periodKey(live.season, ci) !== c.week) return;
         // Both stakes come out together, only now that the bet is on.
         if (!c.escrowed) {
-          await ensureWallet(league.id, c.challenger_id, c.week, challengeTokens(live.season, live.state.index));
+          await ensureWallet(league.id, c.challenger_id, c.week, challengeTokens(live.season, ci));
           if (!(await debit(league.id, c.challenger_id, c.week, c.challenger_stake))) {
             challengerShort = true;
             throw new UserError("Challenger no longer has enough tokens.");
           }
         }
-        await ensureWallet(league.id, user.id, c.week, challengeTokens(live.season, live.state.index));
+        await ensureWallet(league.id, user.id, c.week, challengeTokens(live.season, ci));
         if (!(await debit(league.id, user.id, c.week, c.opponent_stake))) {
           throw new UserError("You don't have enough tokens for this one.");
         }

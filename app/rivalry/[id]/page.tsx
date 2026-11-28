@@ -12,6 +12,8 @@ import {
   isMember,
   durationText,
   liveChallenge,
+  openChallenges,
+  seasonEndKey,
   pastChampions,
   periodKey,
   periodName,
@@ -33,6 +35,7 @@ import { LeaveRivalry } from "@/components/LeaveRivalry";
 import { ensureLeagueTeams, leagueTeamSlug } from "@/lib/teams";
 
 type BetRow = {
+  week: string;
   id: number; user_id: number; league_id: number; game_id: string; display_name: string; market: MarketKey; selection: string;
   point: number | null; price: number; stake: number; status: string; payout: number;
   home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
@@ -56,10 +59,15 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
 
   const now = requestNow();
   const { season, state, key } = await liveChallenge(league, now);
-  // The challenge on screen: the live one, or the season's last one once it's over.
-  const week = key ?? (state.status === "over" ? periodKey(season, season.periods - 1) : null);
+  // Challenges you can bet on now (the live one, plus any that open early per the owner's setting).
+  const open = state.status === "over" ? [] : openChallenges(season, now);
+  // The challenge on screen: the live one, else the first one open for early betting, else the season's last.
+  const week = key
+    ?? (open.length ? periodKey(season, open[0]) : state.status === "over" ? periodKey(season, season.periods - 1) : null);
   const indexOf = (k: string) => Math.floor(daysBetween(season.start_key, k) / season.period_days);
-  const myBalance = key ? await ensureWallet(league.id, user.id, key, challengeTokens(season, state.index)) : null;
+  const myBalance = week && open.length
+    ? await ensureWallet(league.id, user.id, week, challengeTokens(season, indexOf(week)))
+    : null;
   const table = week ? await standings(league, week, challengeTokens(season, indexOf(week))) : [];
   const [doneFrom, doneTo] = finishedRange(season, state);
   const winners = await challengeWinners(league.id, doneFrom, doneTo);
@@ -71,8 +79,8 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const bets = await all<BetRow>(
     `SELECT b.*, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score, g.markets
      FROM bets b JOIN users u ON u.id = b.user_id JOIN games g ON g.id = b.game_id
-     WHERE b.league_id = ? AND b.week = ? ORDER BY b.created_at DESC LIMIT 100`,
-    league.id, week ?? "",
+     WHERE b.league_id = ? AND b.week >= ? AND b.week < ? ORDER BY b.created_at DESC LIMIT 100`,
+    league.id, week ?? "9999", seasonEndKey(season),
   );
   const challenges = await all<ChallengeRow>(
     `SELECT c.*, uc.display_name AS challenger, uo.display_name AS opponent,
@@ -120,10 +128,12 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
           {isOwner && (
             <Link href={`/rivalry/${league.id}/settings`} className="btn-ghost">⚙️ Settings</Link>
           )}
-          {myBalance !== null && (
+          {myBalance !== null && week && (
             <>
               <div className="text-right">
-                <div className="text-xs uppercase tracking-wide text-muted">Your tokens</div>
+                <div className="text-xs uppercase tracking-wide text-muted">
+                  Your tokens{week !== key ? ` · ${periodName(season, indexOf(week))}` : ""}
+                </div>
                 <div className="tabular text-2xl font-black text-gold">{myBalance.toLocaleString()} 🪙</div>
               </div>
               <Link href={`/rivalry/${league.id}/bet`} className="btn">Place bets →</Link>
@@ -140,6 +150,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
               status={state.status}
               startsAt={state.seasonStartsAt}
               champion={seasonTable.find((r) => r.played > 0)?.display_name}
+              bettingOpen={open.length > 0}
               isOwner={isOwner}
               leagueId={league.id}
             />
@@ -203,11 +214,11 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
             <h2 className="border-b border-line px-4 py-3 font-bold">Your bets this challenge</h2>
             {myBets.length === 0 ? (
               <p className="px-4 py-6 text-sm text-muted">
-                No bets yet.{key && <> <Link href={`/rivalry/${league.id}/bet`} className="text-brand hover:underline">Open the board</Link>.</>}
+                No bets yet.{open.length > 0 && <> <Link href={`/rivalry/${league.id}/bet`} className="text-brand hover:underline">Open the board</Link>.</>}
               </p>
             ) : (
               <ul className="divide-y divide-line">
-                {myBets.map((b) => <BetItem key={b.id} b={b} now={now} mine />)}
+                {myBets.map((b) => <BetItem key={b.id} b={b} now={now} mine tag={b.week !== week ? periodName(season, indexOf(b.week)) : undefined} />)}
               </ul>
             )}
           </section>
@@ -216,7 +227,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
             <section className="card">
               <h2 className="border-b border-line px-4 py-3 font-bold">Rivalry action</h2>
               <ul className="divide-y divide-line">
-                {othersBets.map((b) => <BetItem key={b.id} b={b} now={now} />)}
+                {othersBets.map((b) => <BetItem key={b.id} b={b} now={now} tag={b.week !== week ? periodName(season, indexOf(b.week)) : undefined} />)}
               </ul>
             </section>
           )}
@@ -272,8 +283,9 @@ function signed(n: number) {
   return `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toLocaleString()}`;
 }
 
-function SeasonBanner({ season, status, startsAt, champion, isOwner, leagueId }: {
+function SeasonBanner({ season, status, startsAt, champion, isOwner, leagueId, bettingOpen }: {
   season: Season; status: "upcoming" | "over"; startsAt: number; champion?: string; isOwner: boolean; leagueId: number;
+  bettingOpen?: boolean;
 }) {
   return (
     <section className="card grid gap-2 border-brand/50 p-4">
@@ -283,6 +295,9 @@ function SeasonBanner({ season, status, startsAt, champion, isOwner, leagueId }:
           <p className="text-sm text-muted">
             {season.periods} challenge{season.periods === 1 ? "" : "s"}, each lasting {durationText(season.period_days)}. Tokens: {tokensSummary(season)}.
           </p>
+          {bettingOpen && (
+            <p className="text-sm font-semibold text-win">Betting is already open, so get your picks in early.</p>
+          )}
         </>
       ) : (
         <>
@@ -369,7 +384,7 @@ const STATUS_STYLE: Record<string, string> = {
   cashed: "bg-brand/15 text-brand",
 };
 
-function BetItem({ b, mine, now }: { b: BetRow; mine?: boolean; now: number }) {
+function BetItem({ b, mine, now, tag }: { b: BetRow; mine?: boolean; now: number; tag?: string }) {
   const started = b.commence_time <= now;
   const live = b.status === "pending" && started;
   const offer = mine && b.status === "pending" && !started ? cashOutOffer(b, JSON.parse(b.markets)) : null;
@@ -378,6 +393,7 @@ function BetItem({ b, mine, now }: { b: BetRow; mine?: boolean; now: number }) {
       <span className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${STATUS_STYLE[b.status]}`}>
         {live ? "live" : b.status}
       </span>
+      {tag && <span className="rounded bg-brand/15 px-2 py-0.5 text-xs font-semibold text-brand">{tag}</span>}
       <div className="min-w-0 flex-1">
         <div className="font-semibold">
           {!mine && <span className="text-muted">{b.display_name}: </span>}

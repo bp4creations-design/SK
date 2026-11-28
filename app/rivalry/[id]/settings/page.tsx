@@ -65,7 +65,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
             {state.status === "active" && (
               <>
                 On {periodName(season, state.index)} of {season.periods} ({periodRange(season, state.index)}). Ends{" "}
-                <LocalTime t={state.seasonEndsAt} />. While a season is running you can change its length and the tokens handed out for later challenges; the current challenge keeps what it started with.
+                <LocalTime t={state.seasonEndsAt} />. While a season is running you can change its length, when betting opens, and the tokens handed out for later challenges; the current challenge keeps what it started with.
               </>
             )}
             {state.status === "over" && <>Finished <LocalTime t={state.seasonEndsAt} />.</>}
@@ -89,6 +89,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               periods={season.periods}
               bankroll={season.bankroll}
               refill={season.refill}
+              betLead={season.bet_lead_days}
               maxPeriods={SEASON_LIMITS.maxPeriods}
             />
           )}
@@ -101,6 +102,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               periods={season.periods}
               bankroll={season.bankroll}
               refill={nextTokens === season.bankroll ? null : nextTokens}
+              betLead={season.bet_lead_days}
               minPeriods={state.index + 1}
               maxPeriods={SEASON_LIMITS.maxPeriods}
               lockedExceptLength
@@ -128,6 +130,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               periods={season.periods}
               bankroll={season.bankroll}
               refill={lastRefill === season.bankroll ? null : lastRefill}
+              betLead={season.bet_lead_days}
               maxPeriods={SEASON_LIMITS.maxPeriods}
             />
             <SubmitButton pendingText="Starting…">Start Season {season.number + 1}</SubmitButton>
