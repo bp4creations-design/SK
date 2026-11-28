@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { getMeta } from "@/lib/db";
 import { ensureWallet, getLeague, isMember, members } from "@/lib/leagues";
-import { isMock, syncGames, upcomingGames } from "@/lib/odds";
+import { isMock, oddsStatus, syncGames, upcomingGames } from "@/lib/odds";
+import { requestNow } from "@/lib/week";
 import { OddsBoard } from "@/components/OddsBoard";
 
 export default async function BetPage({ params }: PageProps<"/groups/[id]/bet">) {
@@ -23,7 +23,13 @@ export default async function BetPage({ params }: PageProps<"/groups/[id]/bet">)
   const balance = await ensureWallet(league, user.id);
   const others = (await members(league.id)).filter((m) => m.id !== user.id);
   const mock = isMock();
-  const remaining = await getMeta("odds_requests_remaining");
+  const status = await oddsStatus();
+  const now = requestNow();
+  const ago = (t: number) => {
+    const m = Math.round((now - t) / 60_000);
+    return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} hr ago`;
+  };
+  const every = (ms: number) => (ms < 3600_000 ? `${Math.round(ms / 60_000)} min` : `${(ms / 3600_000).toFixed(1).replace(/\.0$/, "")} hr`);
 
   return (
     <div className="grid gap-4">
@@ -35,7 +41,12 @@ export default async function BetPage({ params }: PageProps<"/groups/[id]/bet">)
             {mock ? (
               <>Sample lines. Add an <code>ODDS_API_KEY</code> to load live DraftKings odds.</>
             ) : (
-              <>Live DraftKings lines via The Odds API{remaining ? ` · ${remaining} API calls left this month` : ""}.</>
+              <>
+                DraftKings lines
+                {status.lastRefresh ? `, updated ${ago(status.lastRefresh)}` : ""}
+                {status.refreshEvery ? ` · refreshes about every ${every(status.refreshEvery)}` : status.creditsLeft !== null ? " · odds paused until the monthly API reset" : ""}
+                . Bets lock at the line shown.
+              </>
             )}
           </p>
         </div>

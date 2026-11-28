@@ -24,9 +24,16 @@ filtered to the `draftkings` bookmaker.
 2. Copy `.env.example` to `.env.local` and set `ODDS_API_KEY`.
 3. Restart `npm run dev`.
 
-Quota use: each sport costs 3 requests per odds refresh, and odds refresh at most every
-10 minutes, only when someone loads a page. Scores are pulled only for started games that
-have bets riding on them. Limit the sports with `ODDS_SPORTS` if you're on the free tier.
+Quota use is automatic. One odds refresh costs 3 credits per sport. The app reads the
+credits left (the API reports it on every call), keeps 25% for score checks, and spreads the
+rest evenly until the 1st of next month, never refreshing more often than every 15 minutes.
+On the free 500-credit plan that works out to roughly every 6 hours with one sport, or every
+12 hours with two. A paid plan makes refreshes as frequent as every 15 minutes.
+
+Scores (2 credits per check) are only requested for games that should be over by now and that
+someone has a bet on, at most every 20 minutes per sport.
+
+Refreshes happen when someone loads a page or when `/api/cron/sync` is called.
 
 ## How the game works
 

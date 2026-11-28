@@ -1,5 +1,5 @@
 import "server-only";
-import { all, claimEvery, one, run, setMeta, tx } from "./db";
+import { all, claimEvery, getMeta, one, run, setMeta, tx } from "./db";
 import { credit } from "./leagues";
 import { bookPayout, type Markets, type MarketKey, type Outcome } from "./odds-math";
 
@@ -50,16 +50,58 @@ export async function upcomingGames(): Promise<Game[]> {
  * Throttled (across all servers) so page loads don't burn the Odds API quota.
  */
 export async function syncGames() {
-  const ttl = isMock() ? 30_000 : 10 * 60_000;
-  if (await claimEvery("games_synced", ttl)) {
-    try {
-      if (isMock()) await mockSync();
-      else await liveSync();
-    } catch (e) {
-      console.error("[odds] sync failed", e);
+  try {
+    if (isMock()) {
+      if (await claimEvery("games_synced", 30_000)) await mockSync();
+    } else {
+      const every = await oddsRefreshInterval();
+      if (every !== null && (await claimEvery("games_synced", every))) await liveOddsSync();
+      await liveScoresSync();
     }
+  } catch (e) {
+    console.error("[odds] sync failed", e);
   }
   await settleAll();
+}
+
+// ---------------------------------------------------------------- quota budget
+
+/** Credits one odds refresh costs: 3 markets × 1 region, per sport. */
+const ODDS_COST = 3 * SPORTS.length;
+/** Share of the remaining credits kept back for score checks (settling bets). */
+const SCORE_RESERVE = 0.25;
+const MIN_REFRESH = 15 * 60_000;
+
+function startOfNextMonth(now: number) {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+}
+
+/**
+ * How often odds may refresh so the remaining Odds API credits last until the
+ * month resets. Returns null when there aren't enough credits left to refresh.
+ */
+async function oddsRefreshInterval(): Promise<number | null> {
+  const left = Number(await getMeta("odds_requests_remaining"));
+  if (!Number.isFinite(left)) return MIN_REFRESH; // never called yet
+  const refreshes = Math.floor((left * (1 - SCORE_RESERVE)) / ODDS_COST);
+  if (refreshes < 1) return null;
+  const now = Date.now();
+  return Math.max(MIN_REFRESH, (startOfNextMonth(now) - now) / refreshes);
+}
+
+/** For the status line on the betting board. */
+export async function oddsStatus() {
+  const [left, last, every] = await Promise.all([
+    getMeta("odds_requests_remaining"),
+    getMeta("games_synced"),
+    isMock() ? Promise.resolve(null) : oddsRefreshInterval(),
+  ]);
+  return {
+    creditsLeft: left ? Number(left) : null,
+    lastRefresh: last ? Number(last) : null,
+    refreshEvery: every,
+  };
 }
 
 // ---------------------------------------------------------------- live data
@@ -91,7 +133,7 @@ async function apiGet<T>(path: string, params: Record<string, string>): Promise<
   return (await res.json()) as T;
 }
 
-async function liveSync() {
+async function liveOddsSync() {
   const now = Date.now();
   for (const sport of SPORTS) {
     const events = await apiGet<ApiEvent[]>(`/sports/${sport}/odds`, {
@@ -122,17 +164,50 @@ async function liveSync() {
       }
     });
   }
+}
 
-  // Only pull scores for sports that have started games someone has action on.
-  const needScores = await all<{ sport_key: string }>(
-    `SELECT DISTINCT g.sport_key FROM games g
-     WHERE g.completed = 0 AND g.commence_time < ? AND g.id NOT LIKE 'mock\\_%' AND (
+/** Roughly how long a game runs, so we don't pay to ask for scores too early. */
+const GAME_LENGTH: Record<string, number> = {
+  americanfootball_nfl: 3.25 * 3600_000,
+  americanfootball_ncaaf: 3.5 * 3600_000,
+  basketball_nba: 2.4 * 3600_000,
+  basketball_ncaab: 2.2 * 3600_000,
+  icehockey_nhl: 2.6 * 3600_000,
+  baseball_mlb: 3 * 3600_000,
+};
+const SCORE_CHECK_EVERY = 20 * 60_000;
+/** A scores call that looks back in time costs 2 credits. */
+const SCORE_COST = 2;
+
+/**
+ * Pulls final scores, but only for games that should be over by now and that
+ * someone has a bet or challenge on. Each sport is checked at most every 20 minutes.
+ */
+async function liveScoresSync() {
+  const now = Date.now();
+  const games = await all<{ sport_key: string; commence_time: number }>(
+    `SELECT g.sport_key, g.commence_time FROM games g
+     WHERE g.completed = 0 AND g.commence_time < ? AND g.commence_time > ? AND g.id NOT LIKE 'mock\\_%' AND (
        EXISTS (SELECT 1 FROM bets b WHERE b.game_id = g.id AND b.status = 'pending') OR
        EXISTS (SELECT 1 FROM challenges c WHERE c.game_id = g.id AND c.status = 'accepted'))`,
-    now,
+    now - 2 * 3600_000,
+    now - 3 * 86400_000, // the API only looks back 3 days
   );
-  for (const { sport_key } of needScores) {
-    const scores = await apiGet<ApiScore[]>(`/sports/${sport_key}/scores`, { daysFrom: "3" });
+  const oldestBySport = new Map<string, number>();
+  for (const g of games) {
+    if (now - g.commence_time < (GAME_LENGTH[g.sport_key] ?? 3 * 3600_000)) continue;
+    oldestBySport.set(g.sport_key, Math.min(oldestBySport.get(g.sport_key) ?? now, g.commence_time));
+  }
+
+  for (const [sport_key, oldest] of oldestBySport) {
+    const left = Number(await getMeta("odds_requests_remaining"));
+    if (Number.isFinite(left) && left < SCORE_COST) {
+      console.warn("[odds] out of Odds API credits; bets will settle after the monthly reset");
+      return;
+    }
+    if (!(await claimEvery(`scores_synced:${sport_key}`, SCORE_CHECK_EVERY))) continue;
+    const daysFrom = Math.min(3, Math.max(1, Math.ceil((now - oldest) / 86400_000)));
+    const scores = await apiGet<ApiScore[]>(`/sports/${sport_key}/scores`, { daysFrom: String(daysFrom) });
     for (const s of scores) {
       if (!s.completed || !s.scores) continue;
       const h = s.scores.find((x) => x.name === s.home_team)?.score;
