@@ -16,6 +16,7 @@ export type NotificationType =
   | "challenge_result"
   | "bet_result"
   | "rivalry_join"
+  | "rivalry_season"
   | "team_role";
 
 export type Notification = {

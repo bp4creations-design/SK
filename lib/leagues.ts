@@ -1,12 +1,13 @@
 import "server-only";
 import { all, one, run } from "./db";
-import { weekKey } from "./week";
+import { addDays, dayKey, daysBetween, dayStarts, shortDate, weekKey } from "./week";
 
 export type League = {
   id: number;
   name: string;
   invite_code: string;
   owner_id: number;
+  /** Mirrors the current season's bankroll, for list pages. */
   weekly_bankroll: number;
 };
 
@@ -30,24 +31,139 @@ export function members(leagueId: number) {
 }
 
 export function myLeagues(userId: number) {
-  return all<League & { member_count: number }>(
-    `SELECT l.*, (SELECT COUNT(*)::int FROM league_members x WHERE x.league_id = l.id) AS member_count
+  return all<League & { member_count: number; period_days: number | null }>(
+    `SELECT l.*, (SELECT COUNT(*)::int FROM league_members x WHERE x.league_id = l.id) AS member_count,
+       (SELECT s.period_days FROM seasons s WHERE s.league_id = l.id ORDER BY s.number DESC LIMIT 1) AS period_days
      FROM leagues l JOIN league_members m ON m.league_id = l.id
      WHERE m.user_id = ? ORDER BY l.created_at DESC`,
     userId,
   );
 }
 
-/** Current-week balance, creating this week's wallet with a fresh bankroll if needed. */
-export async function ensureWallet(league: League, userId: number, week = weekKey()) {
+// ------------------------------------------------------------------ seasons
+
+export type Season = {
+  id: number;
+  league_id: number;
+  number: number;
+  start_key: string;
+  period_days: number;
+  periods: number;
+  bankroll: number;
+};
+
+export const SEASON_LIMITS = {
+  periodDays: [1, 2, 3, 4, 5, 7, 10, 14, 21, 28],
+  maxPeriods: 52,
+  minBankroll: 100,
+  maxBankroll: 1_000_000,
+  /** How far ahead a season can be scheduled. */
+  maxLeadDays: 120,
+};
+
+export function periodKey(s: Pick<Season, "start_key" | "period_days">, i: number) {
+  return addDays(s.start_key, i * s.period_days);
+}
+
+/** The first day after the season (exclusive end key). */
+export function seasonEndKey(s: Pick<Season, "start_key" | "period_days" | "periods">) {
+  return periodKey(s, s.periods);
+}
+
+/** "Week 3", "Day 3" or "Challenge 3". */
+export function periodName(s: Pick<Season, "period_days">, i: number) {
+  return `${s.period_days === 7 ? "Week" : s.period_days === 1 ? "Day" : "Challenge"} ${i + 1}`;
+}
+
+/** "day", "week", "2 weeks", "3 days". */
+export function lengthLabel(days: number) {
+  if (days === 1) return "day";
+  if (days === 7) return "week";
+  if (days % 7 === 0) return `${days / 7} weeks`;
+  return `${days} days`;
+}
+
+export function periodRange(s: Season, i: number) {
+  const first = periodKey(s, i);
+  const last = addDays(first, s.period_days - 1);
+  return first === last ? shortDate(first) : `${shortDate(first)} – ${shortDate(last)}`;
+}
+
+export type SeasonState = {
+  status: "upcoming" | "active" | "over";
+  /** Index of the current challenge (clamped to the season). */
+  index: number;
+  /** Week key of the live challenge; null unless active. */
+  key: string | null;
+  /** Active: when the live challenge ends. Upcoming: when the season starts. Over: when it ended. */
+  endsAt: number;
+  seasonStartsAt: number;
+  seasonEndsAt: number;
+};
+
+export function seasonState(s: Season, now = Date.now()): SeasonState {
+  const days = daysBetween(s.start_key, dayKey(now));
+  const seasonStartsAt = dayStarts(s.start_key);
+  const seasonEndsAt = dayStarts(seasonEndKey(s));
+  if (days < 0) return { status: "upcoming", index: 0, key: null, endsAt: seasonStartsAt, seasonStartsAt, seasonEndsAt };
+  const idx = Math.floor(days / s.period_days);
+  if (idx >= s.periods) {
+    return { status: "over", index: s.periods - 1, key: null, endsAt: seasonEndsAt, seasonStartsAt, seasonEndsAt };
+  }
+  return {
+    status: "active",
+    index: idx,
+    key: periodKey(s, idx),
+    endsAt: dayStarts(periodKey(s, idx + 1)),
+    seasonStartsAt,
+    seasonEndsAt,
+  };
+}
+
+export function listSeasons(leagueId: number) {
+  return all<Season>("SELECT * FROM seasons WHERE league_id = ? ORDER BY number DESC", leagueId);
+}
+
+/**
+ * The rivalry's latest season. Rivalries from before seasons existed get one made
+ * from their history: weekly challenges from their first week, at least 12 weeks long.
+ */
+export async function currentSeason(league: League): Promise<Season> {
+  const s = await one<Season>("SELECT * FROM seasons WHERE league_id = ? ORDER BY number DESC LIMIT 1", league.id);
+  if (s) return s;
+  const first = await one<{ week: string | null; created_at: number }>(
+    `SELECT (SELECT MIN(week) FROM wallets WHERE league_id = l.id) AS week, l.created_at FROM leagues l WHERE l.id = ?`,
+    league.id,
+  );
+  const start = first?.week ?? weekKey(first?.created_at ?? Date.now());
+  const elapsed = Math.floor(daysBetween(start, dayKey()) / 7);
   await run(
-    `INSERT INTO wallets (league_id, user_id, week, balance) VALUES (?, ?, ?, ?)
+    `INSERT INTO seasons (league_id, number, start_key, period_days, periods, bankroll, created_at)
+     VALUES (?, 1, ?, 7, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    league.id, start, Math.min(SEASON_LIMITS.maxPeriods, Math.max(12, elapsed + 1)), league.weekly_bankroll, Date.now(),
+  );
+  return (await one<Season>("SELECT * FROM seasons WHERE league_id = ? ORDER BY number DESC LIMIT 1", league.id))!;
+}
+
+/** The latest season, its state, and the live challenge's key (null if none is running). */
+export async function liveChallenge(league: League, now = Date.now()) {
+  const season = await currentSeason(league);
+  const state = seasonState(season, now);
+  return { season, state, key: state.key };
+}
+
+// ------------------------------------------------------------------ wallets
+
+/** A challenge's balance, creating the wallet with a fresh bankroll if needed. */
+export async function ensureWallet(leagueId: number, userId: number, week: string, bankroll: number) {
+  await run(
+    `INSERT INTO wallets (league_id, user_id, week, balance, start_balance) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT DO NOTHING`,
-    league.id, userId, week, league.weekly_bankroll,
+    leagueId, userId, week, bankroll, bankroll,
   );
   const w = await one<{ balance: number }>(
     "SELECT balance FROM wallets WHERE league_id = ? AND user_id = ? AND week = ?",
-    league.id, userId, week,
+    leagueId, userId, week,
   );
   return w!.balance;
 }
@@ -69,6 +185,8 @@ export async function credit(leagueId: number, userId: number, week: string, amo
   );
 }
 
+// ------------------------------------------------------------------ standings
+
 export type Standing = Member & {
   balance: number;
   at_risk: number;
@@ -76,9 +194,11 @@ export type Standing = Member & {
   record: string;
 };
 
-/** This week's table, computed in one query. */
-export async function standings(league: League, week = weekKey()): Promise<Standing[]> {
-  const rows = await all<Member & { balance: number | null; bets_risk: number; ch_risk: number; w: number; l: number; p: number }>(
+/** One challenge's table, computed in one query. */
+export async function standings(league: League, week: string, bankroll: number): Promise<Standing[]> {
+  const rows = await all<Member & {
+    balance: number | null; start_balance: number | null; bets_risk: number; ch_risk: number; w: number; l: number; p: number;
+  }>(
     `WITH results AS (
        SELECT user_id, status FROM bets WHERE league_id = ? AND week = ? AND status IN ('won','lost','push')
        UNION ALL
@@ -87,7 +207,7 @@ export async function standings(league: League, week = weekKey()): Promise<Stand
        CROSS JOIN LATERAL (VALUES (c.challenger_id), (c.opponent_id)) AS x(uid)
        WHERE c.league_id = ? AND c.week = ? AND c.status IN ('settled','push')
      )
-     SELECT u.id, u.username, u.display_name, w.balance,
+     SELECT u.id, u.username, u.display_name, w.balance, w.start_balance,
        (SELECT COALESCE(SUM(stake),0)::int FROM bets b
           WHERE b.league_id = m.league_id AND b.user_id = u.id AND b.week = ? AND b.status = 'pending') AS bets_risk,
        (SELECT COALESCE(SUM(CASE WHEN c.challenger_id = u.id THEN c.challenger_stake ELSE c.opponent_stake END),0)::int
@@ -105,7 +225,7 @@ export async function standings(league: League, week = weekKey()): Promise<Stand
   );
   return rows
     .map((r) => {
-      const balance = r.balance ?? league.weekly_bankroll;
+      const balance = r.balance ?? bankroll;
       const atRisk = r.bets_risk + r.ch_risk;
       return {
         id: r.id,
@@ -113,24 +233,29 @@ export async function standings(league: League, week = weekKey()): Promise<Stand
         display_name: r.display_name,
         balance,
         at_risk: atRisk,
-        profit: balance + atRisk - league.weekly_bankroll,
+        profit: balance + atRisk - (r.start_balance ?? bankroll),
         record: `${r.w}-${r.l}${r.p ? `-${r.p}` : ""}`,
       };
     })
     .sort((a, b) => b.balance + b.at_risk - (a.balance + a.at_risk));
 }
 
-/** Winner of each finished week (most tokens). Ties share the win. */
-export async function pastWinners(league: League) {
+export type ChallengeResult = {
+  week: string;
+  winners: { week: string; user_id: number; display_name: string; balance: number }[];
+};
+
+/** Winner of each challenge keyed in [from, to): most tokens. Ties share the win. */
+export async function challengeWinners(leagueId: number, from: string, to: string): Promise<ChallengeResult[]> {
   const rows = await all<{ week: string; user_id: number; display_name: string; balance: number }>(
     `SELECT w.week, w.user_id, u.display_name, w.balance
      FROM wallets w JOIN users u ON u.id = w.user_id
-     WHERE w.league_id = ? AND w.week < ?
+     WHERE w.league_id = ? AND w.week >= ? AND w.week < ?
        AND w.balance = (SELECT MAX(balance) FROM wallets x WHERE x.league_id = w.league_id AND x.week = w.week)
      ORDER BY w.week DESC, u.display_name`,
-    league.id, weekKey(),
+    leagueId, from, to,
   );
-  const weeks = new Map<string, { week: string; winners: typeof rows }>();
+  const weeks = new Map<string, ChallengeResult>();
   for (const r of rows) {
     if (!weeks.has(r.week)) weeks.set(r.week, { week: r.week, winners: [] });
     weeks.get(r.week)!.winners.push(r);
@@ -138,14 +263,73 @@ export async function pastWinners(league: League) {
   return [...weeks.values()];
 }
 
-export function seasonWins(winners: Awaited<ReturnType<typeof pastWinners>>) {
-  const tally = new Map<number, { name: string; wins: number }>();
-  for (const w of winners) {
-    for (const t of w.winners) {
-      const cur = tally.get(t.user_id) ?? { name: t.display_name, wins: 0 };
-      cur.wins++;
-      tally.set(t.user_id, cur);
-    }
+/** Key range [from, to) of this season's challenges that are over. */
+export function finishedRange(s: Season, state: SeasonState): [string, string] {
+  if (state.status === "upcoming") return [s.start_key, s.start_key];
+  return [s.start_key, state.key ?? seasonEndKey(s)];
+}
+
+export type SeasonRow = Member & {
+  /** Net tokens won across the season's challenges, counting tokens still in play. */
+  net: number;
+  in_play: number;
+  crowns: number;
+  played: number;
+  best: number | null;
+};
+
+/** Cumulative season table: everyone's net winnings summed over every challenge this season. */
+export async function seasonLeaderboard(league: League, s: Season, state: SeasonState): Promise<SeasonRow[]> {
+  const from = s.start_key;
+  const to = seasonEndKey(s);
+  const rows = await all<Member & { net: number; played: number; best: number | null; in_play: number }>(
+    `SELECT u.id, u.username, u.display_name,
+       COALESCE(SUM(w.balance - w.start_balance), 0)::int AS net,
+       COUNT(w.week)::int AS played,
+       MAX(w.balance - w.start_balance)::int AS best,
+       ((SELECT COALESCE(SUM(stake),0) FROM bets b
+          WHERE b.league_id = m.league_id AND b.user_id = u.id AND b.week >= ? AND b.week < ? AND b.status = 'pending')
+        + (SELECT COALESCE(SUM(CASE WHEN c.challenger_id = u.id THEN c.challenger_stake ELSE c.opponent_stake END),0)
+          FROM challenges c WHERE c.league_id = m.league_id AND c.week >= ? AND c.week < ?
+          AND (c.challenger_id = u.id AND (c.status = 'accepted' OR c.status = 'open' AND c.escrowed = 1)
+               OR c.opponent_id = u.id AND c.status = 'accepted')))::int AS in_play
+     FROM league_members m
+     JOIN users u ON u.id = m.user_id
+     LEFT JOIN wallets w ON w.league_id = m.league_id AND w.user_id = u.id AND w.week >= ? AND w.week < ?
+     WHERE m.league_id = ?
+     GROUP BY u.id, u.username, u.display_name, m.league_id`,
+    from, to, from, to, from, to, league.id,
+  );
+  const [doneFrom, doneTo] = finishedRange(s, state);
+  const crowns = new Map<number, number>();
+  for (const r of await challengeWinners(league.id, doneFrom, doneTo)) {
+    for (const w of r.winners) crowns.set(w.user_id, (crowns.get(w.user_id) ?? 0) + 1);
   }
-  return [...tally.values()].sort((a, b) => b.wins - a.wins);
+  return rows
+    .map((r) => ({ ...r, net: r.net + r.in_play, crowns: crowns.get(r.id) ?? 0 }))
+    .sort((a, b) => b.net - a.net || b.crowns - a.crowns || a.display_name.localeCompare(b.display_name));
+}
+
+/** Champions of finished seasons, newest first. */
+export async function pastChampions(league: League, now = Date.now()) {
+  const out: { season: Season; champion: SeasonRow | undefined }[] = [];
+  for (const s of await listSeasons(league.id)) {
+    const state = seasonState(s, now);
+    if (state.status !== "over") continue;
+    const table = await seasonLeaderboard(league, s, state);
+    out.push({ season: s, champion: table.find((r) => r.played > 0) });
+  }
+  return out;
+}
+
+/** "1-day", "3-day", "1-week", "2-week". */
+export function lengthAdj(days: number) {
+  if (days % 7 === 0) return `${days / 7}-week`;
+  return `${days}-day`;
+}
+
+/** "1 day", "3 days", "1 week", "2 weeks". */
+export function durationText(days: number) {
+  const [n, unit] = days % 7 === 0 ? [days / 7, "week"] : [days, "day"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }

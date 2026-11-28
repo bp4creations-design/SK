@@ -20,7 +20,7 @@ export default async function JoinPage({ params }: PageProps<"/join/[code]">) {
       <p className="text-muted">You’ve been invited to the Team Rivalry</p>
       <h1 className="my-2 text-2xl font-bold">{league.name}</h1>
       <p className="mb-4 text-sm text-muted">
-        Everyone starts each week with {league.weekly_bankroll.toLocaleString()} tokens.
+        Everyone starts each challenge with {league.weekly_bankroll.toLocaleString()} tokens.
       </p>
       <ActionForm action={joinLeague} className="grid gap-2">
         <input type="hidden" name="code" value={code} />

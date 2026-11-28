@@ -187,6 +187,23 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at DOUBLE PRECISION NOT NULL,
   read_at DOUBLE PRECISION
 );
+-- A rivalry runs in seasons: back-to-back challenges ("periods") of period_days days each,
+-- starting at 12:00 AM Eastern on start_key. Each challenge's wallets/bets use the
+-- challenge's first day (YYYY-MM-DD) as their week key. Seasons never overlap.
+CREATE TABLE IF NOT EXISTS seasons (
+  id SERIAL PRIMARY KEY,
+  league_id INTEGER NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  number INTEGER NOT NULL,
+  start_key TEXT NOT NULL,
+  period_days INTEGER NOT NULL,
+  periods INTEGER NOT NULL,
+  bankroll INTEGER NOT NULL,
+  created_at DOUBLE PRECISION NOT NULL,
+  UNIQUE (league_id, number)
+);
+-- Tokens a wallet started its challenge with, so +/- stays right if the bankroll changes later.
+ALTER TABLE wallets ADD COLUMN IF NOT EXISTS start_balance INTEGER;
+UPDATE wallets w SET start_balance = l.weekly_bankroll FROM leagues l WHERE l.id = w.league_id AND w.start_balance IS NULL;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_bets_game ON bets(game_id, status);
 CREATE INDEX IF NOT EXISTS idx_ch_game ON challenges(game_id, status);
@@ -220,6 +237,7 @@ ALTER TABLE teams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE seasons ENABLE ROW LEVEL SECURITY;
 `;
 
 // ------------------------------------------------------------------ drivers

@@ -50,3 +50,41 @@ export function weekEnds(key: string) {
   }
   return nextMondayUtc + 5 * 3600_000;
 }
+
+// ------------------------------------------------------------------ calendar days (Eastern)
+
+const DAY_MS = 86400_000;
+
+/** The Eastern calendar date at instant t, as YYYY-MM-DD. */
+export function dayKey(t: number = Date.now()) {
+  const { y, m, d } = easternParts(t);
+  return new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10);
+}
+
+export function isDayKey(s: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + "T00:00:00Z"));
+}
+
+export function addDays(key: string, n: number) {
+  return new Date(Date.parse(key + "T00:00:00Z") + n * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** Whole days from a to b (b - a). */
+export function daysBetween(a: string, b: string) {
+  return Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY_MS);
+}
+
+/** The instant a day starts: 12:00 AM Eastern on that date. */
+export function dayStarts(key: string) {
+  const utcMidnight = Date.parse(key + "T00:00:00Z");
+  // Midnight Eastern is 04:00 UTC in daylight time and 05:00 UTC in standard time.
+  for (const h of [4, 5]) {
+    const t = utcMidnight + h * 3600_000;
+    if (easternParts(t).hour === 0) return t;
+  }
+  return utcMidnight + 5 * 3600_000;
+}
+
+export function shortDate(key: string) {
+  return new Date(key + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
