@@ -16,6 +16,7 @@ export default async function SignupPage({ searchParams }: PageProps<"/signup">)
         <ActionForm action={signup} className="grid gap-3">
           <input type="hidden" name="next" value={typeof next === "string" ? next : ""} />
           <input name="username" placeholder="Username (letters, numbers, _)" autoComplete="username" required />
+          <input name="email" type="email" placeholder="Email (for password resets)" autoComplete="email" required maxLength={254} />
           <input name="display_name" placeholder="Display name" maxLength={40} />
           <input name="password" type="password" placeholder="Password (8+ characters)" autoComplete="new-password" required minLength={8} />
           <SubmitButton pendingText="Creating…">Sign up</SubmitButton>

@@ -3,7 +3,18 @@
 import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { endSession, hashPassword, requireUser, startSession, verifyPassword } from "@/lib/auth";
+import {
+  consumeAuthToken,
+  createAuthToken,
+  endAllSessions,
+  endSession,
+  hashPassword,
+  requireUser,
+  sentRecently,
+  startSession,
+  verifyPassword,
+} from "@/lib/auth";
+import { appUrl, buttonEmail, sendEmail } from "@/lib/mail";
 import { all, one, run, tx } from "@/lib/db";
 import {
   challengeTokens,
@@ -64,18 +75,26 @@ export async function signup(_: FormState, fd: FormData): Promise<FormState> {
   const username = str(fd, "username").toLowerCase();
   const displayName = str(fd, "display_name") || username;
   const password = String(fd.get("password") ?? "");
+  const email = normEmail(str(fd, "email"));
   if (!/^[a-z0-9_]{3,20}$/.test(username)) {
     return { error: "Username must be 3–20 letters, numbers or underscores." };
   }
+  if (!email) return { error: "Enter a valid email. It’s how you reset your password." };
   if (displayName.length > 40) return { error: "Display name is too long." };
   if (password.length < 8) return { error: "Password must be at least 8 characters." };
   const created = await one<{ id: number }>(
-    `INSERT INTO users (username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?)
+    `INSERT INTO users (username, display_name, password_hash, email, created_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (username) DO NOTHING RETURNING id`,
-    username, displayName, hashPassword(password), Date.now(),
+    username, displayName, hashPassword(password), email, Date.now(),
   );
   if (!created) return { error: "That username is taken." };
   await startSession(created.id);
+  try {
+    await sendVerifyEmail(created.id, email);
+  } catch (e) {
+    // The account still works; they can resend from settings.
+    console.error("[mail] verification email failed", (e as Error).message);
+  }
   redirect(safeNext(str(fd, "next")));
 }
 
@@ -96,6 +115,112 @@ export async function login(_: FormState, fd: FormData): Promise<FormState> {
 export async function logout() {
   await endSession();
   redirect("/login");
+}
+
+// ------------------------------------------------------------------ email + password reset
+
+const EMAIL_MAX = 254;
+/** Lowercased email, or "" if it doesn't look like one. */
+function normEmail(raw: string) {
+  const e = raw.trim().toLowerCase();
+  return e.length <= EMAIL_MAX && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : "";
+}
+
+/** Don't send the same kind of email to one account more than once a minute. */
+const RESEND_GAP = 60_000;
+
+async function sendVerifyEmail(userId: number, email: string) {
+  const token = await createAuthToken(userId, "verify", email);
+  const url = await appUrl(`/verify/${token}`);
+  await sendEmail({
+    to: email,
+    subject: "Confirm your email for NXTPIXS",
+    ...buttonEmail({
+      heading: "Confirm your email",
+      body: "Tap the button to confirm this is your email. You’ll need it if you ever forget your password.",
+      button: "Confirm email",
+      url,
+      footer: "This link works for 24 hours. If you didn’t sign up for NXTPIXS, ignore this email.",
+    }),
+  });
+}
+
+/** Sets or changes the account's email and sends a link to confirm it. */
+export async function updateEmail(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const email = normEmail(str(fd, "email"));
+  if (!email) return { error: "Enter a valid email." };
+  const cur = await one<{ email: string | null; email_verified_at: number | null }>(
+    "SELECT email, email_verified_at FROM users WHERE id = ?", user.id,
+  );
+  if (cur?.email === email && cur.email_verified_at) return { ok: "That email is already confirmed." };
+  if (await one("SELECT 1 FROM users WHERE lower(email) = ? AND email_verified_at IS NOT NULL AND id <> ?", email, user.id)) {
+    return { error: "That email is already confirmed on another account." };
+  }
+  if (await sentRecently(user.id, "verify", RESEND_GAP)) {
+    return { error: "We just sent a link. Give it a minute before trying again." };
+  }
+  if (cur?.email !== email) {
+    await run("UPDATE users SET email = ?, email_verified_at = NULL WHERE id = ?", email, user.id);
+  }
+  try {
+    await sendVerifyEmail(user.id, email);
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  revalidatePath("/settings/profile");
+  return { ok: `Sent a confirmation link to ${email}. It works for 24 hours.` };
+}
+
+/**
+ * Starts a password reset by username or email. The answer is the same whether or not
+ * an account matched, so this can't be used to find out who has an account.
+ */
+export async function requestPasswordReset(_: FormState, fd: FormData): Promise<FormState> {
+  const who = str(fd, "who").toLowerCase();
+  if (!who) return { error: "Enter your username or email." };
+  const done = { ok: "If that matches an account with a confirmed email, a reset link is on its way. It works for 1 hour." };
+  const u = await one<{ id: number; email: string }>(
+    `SELECT id, email FROM users WHERE (username = ? OR lower(email) = ?) AND email_verified_at IS NOT NULL
+     ORDER BY (username = ?) DESC LIMIT 1`,
+    who, who, who,
+  );
+  if (!u || (await sentRecently(u.id, "reset", RESEND_GAP))) return done;
+  try {
+    const token = await createAuthToken(u.id, "reset", u.email);
+    const url = await appUrl(`/reset/${token}`);
+    await sendEmail({
+      to: u.email,
+      subject: "Reset your NXTPIXS password",
+      ...buttonEmail({
+        heading: "Reset your password",
+        body: "Someone (hopefully you) asked to reset the password for your NXTPIXS account. Tap the button to pick a new one.",
+        button: "Reset password",
+        url,
+        footer: "This link works for 1 hour and only once. If you didn’t ask for this, ignore this email and your password stays the same.",
+      }),
+    });
+  } catch (e) {
+    console.error("[mail] reset email failed", (e as Error).message);
+    return { error: "Couldn’t send the email right now. Try again in a minute." };
+  }
+  return done;
+}
+
+/** Sets a new password from a reset link, logs out every other device, and signs in here. */
+export async function resetPassword(_: FormState, fd: FormData): Promise<FormState> {
+  const token = str(fd, "token");
+  const password = String(fd.get("password") ?? "");
+  if (password.length < 8) return { error: "Password must be at least 8 characters." };
+  if (password !== String(fd.get("confirm") ?? "")) return { error: "The passwords don’t match." };
+  const t = await consumeAuthToken(token, "reset");
+  if (!t) return { error: "This reset link has expired or was already used. Ask for a new one." };
+  await tx(async () => {
+    await run("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(password), t.user_id);
+    await endAllSessions(t.user_id);
+  });
+  await startSession(t.user_id);
+  redirect("/");
 }
 
 function safeNext(next: string) {

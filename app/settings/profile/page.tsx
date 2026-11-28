@@ -3,11 +3,12 @@ import { requireUser } from "@/lib/auth";
 import { one } from "@/lib/db";
 import { parseFavSports } from "@/lib/sports";
 import { ProfileEditor } from "@/components/ProfileEditor";
+import { EmailSettings } from "@/components/EmailSettings";
 
 export default async function EditProfilePage() {
   const user = await requireUser();
-  const p = (await one<{ display_name: string; avatar: string | null; bio: string | null; fav_team: string | null; fav_sports: string | null }>(
-    "SELECT display_name, avatar, bio, fav_team, fav_sports FROM users WHERE id = ?",
+  const p = (await one<{ display_name: string; avatar: string | null; bio: string | null; fav_team: string | null; fav_sports: string | null; email: string | null; email_verified_at: number | null }>(
+    "SELECT display_name, avatar, bio, fav_team, fav_sports, email, email_verified_at FROM users WHERE id = ?",
     user.id,
   ))!;
   return (
@@ -27,6 +28,7 @@ export default async function EditProfilePage() {
           }}
         />
       </div>
+      <EmailSettings email={p.email} verified={!!p.email_verified_at} />
     </div>
   );
 }

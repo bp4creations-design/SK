@@ -209,6 +209,21 @@ ALTER TABLE seasons ADD COLUMN IF NOT EXISTS refill_next_from INTEGER;
 -- Tokens a wallet started its challenge with, so +/- stays right if the bankroll changes later.
 ALTER TABLE wallets ADD COLUMN IF NOT EXISTS start_balance INTEGER;
 UPDATE wallets w SET start_balance = l.weekly_bankroll FROM leagues l WHERE l.id = w.league_id AND w.start_balance IS NULL;
+-- Email for password resets. Only a verified address counts, and each can verify on one account.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at DOUBLE PRECISION;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_verified_email ON users (lower(email)) WHERE email_verified_at IS NOT NULL;
+-- One-time links (verify an email, reset a password). Only a SHA-256 of the token is stored.
+CREATE TABLE IF NOT EXISTS auth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  email TEXT NOT NULL,
+  created_at DOUBLE PRECISION NOT NULL,
+  expires_at DOUBLE PRECISION NOT NULL,
+  used_at DOUBLE PRECISION
+);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id, kind, created_at);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_bets_game ON bets(game_id, status);
 CREATE INDEX IF NOT EXISTS idx_ch_game ON challenges(game_id, status);
@@ -243,6 +258,7 @@ ALTER TABLE team_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE seasons ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auth_tokens ENABLE ROW LEVEL SECURITY;
 `;
 
 // ------------------------------------------------------------------ drivers

@@ -13,7 +13,7 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Sports Kings: post wins, rule your rivals",
+  title: "NXTPIXS: post wins, rule your rivals",
   description: "Share your sports betting wins, join teams, and play free-to-play Team Rivalry token leagues with friends.",
 };
 
@@ -24,8 +24,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col">
         <header className="sticky top-0 z-20 border-b border-line bg-background/85 backdrop-blur">
           <nav className="mx-auto flex h-14 max-w-5xl items-center gap-5 px-4">
-            <Link href="/" className="whitespace-nowrap text-lg font-black tracking-tight">
-              <span aria-hidden>👑 </span>Sports <span className="text-gold">Kings</span>
+            <Link href="/" aria-label="NXTPIXS home" className="whitespace-nowrap text-lg font-black tracking-[0.12em]">
+              NXT<span className="text-brand">PIXS</span>
             </Link>
             {user && (
               <>

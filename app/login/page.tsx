@@ -19,6 +19,9 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           <input name="password" type="password" placeholder="Password" autoComplete="current-password" required />
           <SubmitButton pendingText="Logging in…">Log in</SubmitButton>
         </ActionForm>
+        <p className="mt-3 text-sm">
+          <Link href="/forgot" className="text-brand hover:underline">Forgot password?</Link>
+        </p>
         <p className="mt-4 text-sm text-muted">
           New here? <Link href="/signup" className="text-brand hover:underline">Create an account</Link>
         </p>
