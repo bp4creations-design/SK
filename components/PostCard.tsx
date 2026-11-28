@@ -20,11 +20,14 @@ export function PostCard({
   comments,
   viewerId,
   now,
+  canModerate = false,
 }: {
   post: FeedPost;
   comments: FeedComment[];
   viewerId: number;
   now: number;
+  /** The viewer moderates the team this post is in, so they may remove it. */
+  canModerate?: boolean;
 }) {
   const verified = !!post.verified;
   const hasSlip = post.pick || post.odds != null || post.stake != null || post.payout != null;
@@ -60,10 +63,15 @@ export function PostCard({
             {verified && <span className="text-win">✔ In-app win (tokens)</span>}
           </div>
         </div>
-        {post.user_id === viewerId && (
+        {(post.user_id === viewerId || canModerate) && (
           <form action={deletePost}>
             <input type="hidden" name="post_id" value={post.id} />
-            <button className="text-xs text-muted hover:text-loss" title="Delete post">Delete</button>
+            <button
+              className="text-xs text-muted hover:text-loss"
+              title={post.user_id === viewerId ? "Delete post" : "Remove post (moderator)"}
+            >
+              {post.user_id === viewerId ? "Delete" : "🛡️ Remove"}
+            </button>
           </form>
         )}
       </div>

@@ -162,6 +162,14 @@ ALTER TABLE posts ADD COLUMN IF NOT EXISTS team_id INTEGER REFERENCES teams(id) 
 -- New challenges take nothing until accepted (0). Older rows get marked once here.
 -- A Team Rivalry's own team sub (private to the rivalry's members).
 ALTER TABLE teams ADD COLUMN IF NOT EXISTS league_id INTEGER UNIQUE REFERENCES leagues(id) ON DELETE CASCADE;
+-- Private teams are hidden from non-members and joined by invite link. Rivalry subs start private.
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS is_private INTEGER;
+UPDATE teams SET is_private = CASE WHEN league_id IS NOT NULL THEN 1 ELSE 0 END WHERE is_private IS NULL;
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS invite_code TEXT UNIQUE;
+-- owner | mod | member. Whoever made the team owns it.
+ALTER TABLE team_members ADD COLUMN IF NOT EXISTS role TEXT;
+UPDATE team_members tm SET role = CASE WHEN tm.user_id = t.created_by THEN 'owner' ELSE 'member' END
+  FROM teams t WHERE t.id = tm.team_id AND tm.role IS NULL;
 ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escrowed INTEGER;
 UPDATE challenges SET escrowed = CASE WHEN status = 'open' THEN 1 ELSE 0 END WHERE escrowed IS NULL;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

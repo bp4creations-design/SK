@@ -15,7 +15,17 @@ import {
   otherPick,
   type MarketKey,
 } from "@/lib/odds-math";
-import { createLeagueTeam, isTeamMember, TEAM_SLUG, teamVisible } from "@/lib/teams";
+import {
+  createLeagueTeam,
+  ensureTeamInvite,
+  ensureTeamOwner,
+  isMod,
+  isTeamMember,
+  roleIn,
+  TEAM_SLUG,
+  teamJoinable,
+  teamVisible,
+} from "@/lib/teams";
 import { saveImage } from "@/lib/uploads";
 import { weekKey } from "@/lib/week";
 
@@ -120,13 +130,17 @@ export async function toggleLike(fd: FormData) {
   const removed = await run("DELETE FROM post_likes WHERE post_id = ? AND user_id = ?", postId, user.id);
   if (!removed.changes) {
     await run(
-      `INSERT INTO post_likes (post_id, user_id, created_at) SELECT id, ?, ? FROM posts WHERE id = ?
+      `INSERT INTO post_likes (post_id, user_id, created_at) SELECT p.id, ?, ? ${VISIBLE_POST}
        ON CONFLICT DO NOTHING`,
-      user.id, Date.now(), postId,
+      user.id, Date.now(), postId, user.id,
     );
   }
   revalidateFeeds();
 }
+
+/** `FROM … WHERE` for a post the user may see (params: post id, user id). */
+const VISIBLE_POST = `FROM posts p LEFT JOIN teams t ON t.id = p.team_id
+  WHERE p.id = ? AND (t.id IS NULL OR ${teamVisible("t")})`;
 
 export async function toggleRepost(fd: FormData) {
   const user = await requireUser();
@@ -135,9 +149,9 @@ export async function toggleRepost(fd: FormData) {
   const removed = await run("DELETE FROM reposts WHERE post_id = ? AND user_id = ?", postId, user.id);
   if (!removed.changes) {
     await run(
-      `INSERT INTO reposts (post_id, user_id, created_at) SELECT id, ?, ? FROM posts WHERE id = ?
+      `INSERT INTO reposts (post_id, user_id, created_at) SELECT p.id, ?, ? ${VISIBLE_POST}
        ON CONFLICT DO NOTHING`,
-      user.id, Date.now(), postId,
+      user.id, Date.now(), postId, user.id,
     );
   }
   revalidateFeeds();
@@ -164,17 +178,37 @@ export async function toggleTeam(fd: FormData) {
   const user = await requireUser();
   const teamId = int(fd, "team_id");
   if (Number.isNaN(teamId)) return;
-  const left = await run("DELETE FROM team_members WHERE team_id = ? AND user_id = ?", teamId, user.id);
-  if (!left.changes) {
-    // A rivalry's sub can only be joined by that rivalry's members.
+  await tx(async () => {
+    const left = await run("DELETE FROM team_members WHERE team_id = ? AND user_id = ?", teamId, user.id);
+    if (left.changes) {
+      await ensureTeamOwner(teamId);
+      return;
+    }
+    // Public teams are open to all; a private rivalry sub to that rivalry's members.
+    // Other private teams need the invite link (joinTeamByCode).
     await run(
-      `INSERT INTO team_members (team_id, user_id, joined_at) SELECT t.id, ?, ? FROM teams t
-       WHERE t.id = ? AND ${teamVisible("t")}
+      `INSERT INTO team_members (team_id, user_id, joined_at, role) SELECT t.id, ?, ?, 'member' FROM teams t
+       WHERE t.id = ? AND ${teamJoinable("t")}
        ON CONFLICT DO NOTHING`,
       user.id, Date.now(), teamId, user.id,
     );
-  }
+    await ensureTeamOwner(teamId);
+  });
   revalidateFeeds();
+}
+
+export async function joinTeamByCode(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const code = str(fd, "code").toUpperCase();
+  const team = await one<{ id: number; slug: string }>("SELECT id, slug FROM teams WHERE invite_code = ?", code);
+  if (!team) return { error: "That invite link isn’t valid anymore." };
+  await run(
+    `INSERT INTO team_members (team_id, user_id, joined_at, role) VALUES (?, ?, ?, 'member')
+     ON CONFLICT DO NOTHING`,
+    team.id, user.id, Date.now(),
+  );
+  revalidateFeeds();
+  redirect(`/teams/${team.slug}`);
 }
 
 export async function createTeam(_: FormState, fd: FormData): Promise<FormState> {
@@ -182,22 +216,78 @@ export async function createTeam(_: FormState, fd: FormData): Promise<FormState>
   const slug = str(fd, "slug").toLowerCase().replace(/^t\//, "");
   const name = str(fd, "name") || slug;
   const description = str(fd, "description").slice(0, 300);
+  const isPrivate = str(fd, "privacy") === "private" ? 1 : 0;
   if (!TEAM_SLUG.test(slug)) return { error: "Team handle must be 3–21 letters, numbers or underscores." };
+  if (slug === "join") return { error: "t/join is reserved. Try another handle." };
   if (name.length > 50) return { error: "Team name is too long (50 max)." };
   const created = await tx(async () => {
     const team = await one<{ id: number }>(
-      `INSERT INTO teams (slug, name, description, created_by, created_at) VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO teams (slug, name, description, created_by, is_private, created_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (slug) DO NOTHING RETURNING id`,
-      slug, name, description, user.id, Date.now(),
+      slug, name, description, user.id, isPrivate, Date.now(),
     );
     if (team) {
-      await run("INSERT INTO team_members (team_id, user_id, joined_at) VALUES (?, ?, ?)", team.id, user.id, Date.now());
+      await run(
+        "INSERT INTO team_members (team_id, user_id, joined_at, role) VALUES (?, ?, ?, 'owner')",
+        team.id, user.id, Date.now(),
+      );
+      if (isPrivate) await ensureTeamInvite(team.id);
     }
     return team;
   });
   if (!created) return { error: `t/${slug} is taken. Try another handle.` };
   revalidateFeeds();
   redirect(`/teams/${slug}`);
+}
+
+// ------------------------------------------------------------------ team moderation
+
+/** The team's id and the signed-in user, if they moderate it. */
+async function requireMod(fd: FormData) {
+  const user = await requireUser();
+  const teamId = int(fd, "team_id");
+  if (Number.isNaN(teamId)) return null;
+  const role = await roleIn(teamId, user.id);
+  return isMod(role) ? { user, teamId, role: role! } : null;
+}
+
+export async function setTeamPrivacy(fd: FormData) {
+  const mod = await requireMod(fd);
+  if (!mod) return;
+  const isPrivate = str(fd, "privacy") === "private" ? 1 : 0;
+  await run("UPDATE teams SET is_private = ? WHERE id = ?", isPrivate, mod.teamId);
+  if (isPrivate) await ensureTeamInvite(mod.teamId);
+  revalidateFeeds();
+}
+
+/** Owners and mods can make members mods; only the owner can take mod away. */
+export async function setTeamRole(fd: FormData) {
+  const mod = await requireMod(fd);
+  if (!mod) return;
+  const target = int(fd, "user_id");
+  const role = str(fd, "role");
+  if (Number.isNaN(target) || target === mod.user.id) return;
+  if (role === "mod") {
+    await run("UPDATE team_members SET role = 'mod' WHERE team_id = ? AND user_id = ? AND role = 'member'", mod.teamId, target);
+  } else if (role === "member" && mod.role === "owner") {
+    await run("UPDATE team_members SET role = 'member' WHERE team_id = ? AND user_id = ? AND role = 'mod'", mod.teamId, target);
+  }
+  revalidateFeeds();
+}
+
+/** Owners can hand the team to another member; they become a mod. */
+export async function transferTeam(fd: FormData) {
+  const mod = await requireMod(fd);
+  if (!mod || mod.role !== "owner") return;
+  const target = int(fd, "user_id");
+  if (Number.isNaN(target) || target === mod.user.id) return;
+  await tx(async () => {
+    const moved = await run("UPDATE team_members SET role = 'owner' WHERE team_id = ? AND user_id = ?", mod.teamId, target);
+    if (moved.changes) {
+      await run("UPDATE team_members SET role = 'mod' WHERE team_id = ? AND user_id = ?", mod.teamId, mod.user.id);
+    }
+  });
+  revalidateFeeds();
 }
 
 /** Leaves a Team Rivalry. Blocked while you still have tokens riding on games there. */
@@ -234,11 +324,12 @@ export async function leaveLeague(_: FormState, fd: FormData): Promise<FormState
     );
     for (const c of toMe) if (c.escrowed) await credit(leagueId, c.challenger_id, c.week, c.challenger_stake);
     await run("DELETE FROM league_members WHERE league_id = ? AND user_id = ?", leagueId, user.id);
-    // Leaving the rivalry also leaves its team sub.
-    await run(
-      "DELETE FROM team_members WHERE user_id = ? AND team_id IN (SELECT id FROM teams WHERE league_id = ?)",
-      user.id, leagueId,
-    );
+    // Leaving the rivalry also leaves its team sub (handing it on if they owned it).
+    const sub = await one<{ id: number }>("SELECT id FROM teams WHERE league_id = ?", leagueId);
+    if (sub) {
+      await run("DELETE FROM team_members WHERE user_id = ? AND team_id = ?", user.id, sub.id);
+      await ensureTeamOwner(sub.id);
+    }
   });
   revalidateFeeds();
   redirect("/rivalry");
@@ -255,17 +346,22 @@ export async function addComment(fd: FormData) {
   const body = str(fd, "body").slice(0, 500);
   if (!body || Number.isNaN(postId)) return;
   await run(
-    "INSERT INTO comments (post_id, user_id, body, created_at) SELECT id, ?, ?, ? FROM posts WHERE id = ?",
-    user.id, body, Date.now(), postId,
+    `INSERT INTO comments (post_id, user_id, body, created_at) SELECT p.id, ?, ?, ? ${VISIBLE_POST}`,
+    user.id, body, Date.now(), postId, user.id,
   );
   revalidateFeeds();
 }
 
+/** Authors can delete their own posts; a team's owner and mods can remove posts in that team. */
 export async function deletePost(fd: FormData) {
   const user = await requireUser();
   const postId = int(fd, "post_id");
   if (Number.isNaN(postId)) return;
-  await run("DELETE FROM posts WHERE id = ? AND user_id = ?", postId, user.id);
+  await run(
+    `DELETE FROM posts p WHERE p.id = ? AND (p.user_id = ? OR EXISTS (
+       SELECT 1 FROM team_members m WHERE m.team_id = p.team_id AND m.user_id = ? AND m.role IN ('owner','mod')))`,
+    postId, user.id, user.id,
+  );
   revalidateFeeds();
 }
 
@@ -323,7 +419,7 @@ export async function joinLeague(_: FormState, fd: FormData): Promise<FormState>
     const slug = await createLeagueTeam(league);
     if (joined.changes) {
       await run(
-        `INSERT INTO team_members (team_id, user_id, joined_at) SELECT id, ?, ? FROM teams WHERE slug = ?
+        `INSERT INTO team_members (team_id, user_id, joined_at, role) SELECT id, ?, ?, 'member' FROM teams WHERE slug = ?
          ON CONFLICT DO NOTHING`,
         user.id, Date.now(), slug,
       );

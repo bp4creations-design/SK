@@ -57,6 +57,16 @@ export default async function TeamsPage({ searchParams }: PageProps<"/teams">) {
           </label>
           <input name="name" placeholder="Display name (e.g. NFL Sweats)" maxLength={50} />
           <textarea name="description" placeholder="What’s this team about?" rows={2} maxLength={300} />
+          <fieldset className="grid gap-1 text-sm">
+            <legend className="mb-1 text-muted">Who can see it?</legend>
+            <label className="flex items-center gap-2">
+              <input type="radio" name="privacy" value="public" defaultChecked className="w-auto" /> 🌐 Public: anyone can find and join
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="radio" name="privacy" value="private" className="w-auto" /> 🔒 Private: invite link only
+            </label>
+          </fieldset>
+          <p className="text-xs text-muted">You’ll be the owner and can change this anytime.</p>
           <SubmitButton pendingText="Creating…">Create team</SubmitButton>
         </ActionForm>
       </aside>
