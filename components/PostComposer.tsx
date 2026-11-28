@@ -9,16 +9,19 @@ export function PostComposer({
   teamId,
   teams = [],
   title = "Post a win 🏆",
+  inDialog = false,
 }: {
   teamId?: number;
   teams?: { id: number; slug: string }[];
   title?: string;
+  /** Rendered inside the new-post popup: no card, no heading, closes after posting. */
+  inDialog?: boolean;
 }) {
   return (
-    <div className="card p-4">
-      <h2 className="mb-3 font-bold">{title}</h2>
-      <ActionForm action={createPost} className="grid gap-3" resetOnOk>
-        <textarea name="body" rows={3} placeholder="What hit? Tell the story…" required maxLength={1000} />
+    <div className={inDialog ? "" : "card p-4"}>
+      {!inDialog && <h2 className="mb-3 font-bold">{title}</h2>}
+      <ActionForm action={createPost} className="grid gap-3" resetOnOk closeDialogOnOk={inDialog}>
+        <textarea name="body" rows={inDialog ? 4 : 3} autoFocus={inDialog} placeholder="What hit? Tell the story…" required maxLength={1000} />
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <input name="pick" placeholder="Pick (e.g. Lions -3.5)" className="col-span-2" />
           <input name="odds" placeholder="Odds (+250)" />

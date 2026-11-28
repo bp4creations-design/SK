@@ -50,17 +50,21 @@ export function ActionForm({
   children,
   className,
   resetOnOk = false,
+  closeDialogOnOk = false,
 }: {
   action: (s: FormState, fd: FormData) => Promise<FormState>;
   children: React.ReactNode;
   className?: string;
   resetOnOk?: boolean;
+  /** Inside a <dialog>: close it once the action succeeds. */
+  closeDialogOnOk?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(action, undefined);
   const ref = useRef<HTMLFormElement>(null);
   useEffect(() => {
     if (resetOnOk && state?.ok) ref.current?.reset();
-  }, [state, resetOnOk]);
+    if (closeDialogOnOk && state?.ok) ref.current?.closest("dialog")?.close();
+  }, [state, resetOnOk, closeDialogOnOk]);
   return (
     <PendingContext value={pending}>
       <form
