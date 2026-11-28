@@ -293,7 +293,31 @@ async function notifyPostAuthor(postId: number, actorId: number, type: Notificat
   );
   if (!p) return;
   const snippet = p.body.length > 50 ? `${p.body.slice(0, 50)}…` : p.body;
-  await notify(p.user_id, type, `${what}: “${snippet}”`, { actorId, link: `/u/${p.username}` });
+  await notify(p.user_id, type, `${what}: “${snippet}”`, { actorId, link: `/p/${postId}` });
+}
+
+/** 🔥 on a comment, or take it back. Only on comments of posts you can see. */
+export async function toggleCommentLike(fd: FormData) {
+  const user = await requireUser();
+  const commentId = int(fd, "comment_id");
+  if (Number.isNaN(commentId)) return;
+  const removed = await run("DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?", commentId, user.id);
+  if (!removed.changes) {
+    const c = await one<{ id: number; post_id: number; user_id: number; body: string }>(
+      "SELECT id, post_id, user_id, body FROM comments WHERE id = ?",
+      commentId,
+    );
+    if (!c || !(await one(`SELECT 1 ${VISIBLE_POST}`, c.post_id, user.id))) return;
+    const added = await run(
+      "INSERT INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+      c.id, user.id, Date.now(),
+    );
+    if (added.changes) {
+      const snippet = c.body.length > 50 ? `${c.body.slice(0, 50)}…` : c.body;
+      await notify(c.user_id, "comment_like", `gave your comment 🔥: “${snippet}”`, { actorId: user.id, link: `/p/${c.post_id}` });
+    }
+  }
+  revalidateFeeds();
 }
 
 export async function toggleRepost(fd: FormData) {
@@ -575,6 +599,8 @@ export async function deletePost(fd: FormData) {
     postId, user.id, user.id,
   );
   revalidateFeeds();
+  // Deleted from the post's own page: that page is gone, so go back to the feed.
+  if (str(fd, "from") === "post") redirect("/");
 }
 
 // ------------------------------------------------------------------ team rivalry (fantasy leagues)

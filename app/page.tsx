@@ -18,7 +18,7 @@ export default async function FeedPage({ searchParams }: PageProps<"/">) {
   ]);
   // New users see the full form up top until their first post; after that it lives behind the + button.
   const isNew = !posted;
-  const comments = await commentsFor(posts.map((p) => p.id));
+  const comments = await commentsFor(posts.map((p) => p.id), user.id);
   const now = requestNow();
 
   const tabs = [

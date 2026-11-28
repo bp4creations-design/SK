@@ -33,11 +33,20 @@ export type FeedPost = {
 export type FeedComment = {
   id: number;
   post_id: number;
+  user_id: number;
   username: string;
   display_name: string;
+  avatar: string | null;
   body: string;
   created_at: number;
+  likes: number;
+  liked: boolean;
 };
+
+/** Comment columns plus 🔥 count and whether the viewer gave one (param: viewer id). */
+const COMMENT_COLS = `c.id, c.post_id, c.user_id, c.body, c.created_at, u.username, u.display_name, u.avatar,
+  (SELECT COUNT(*)::int FROM comment_likes cl WHERE cl.comment_id = c.id) AS likes,
+  EXISTS (SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = ?) AS liked`;
 
 type Param = string | number | null;
 
@@ -131,15 +140,21 @@ export function likedBy(userId: number, viewerId: number) {
   );
 }
 
-/** Comments for a set of posts, grouped by post id. */
-export async function commentsFor(postIds: number[]) {
+/** Each post's top comments for the feed: most 🔥 first, then oldest. Grouped by post id. */
+export async function commentsFor(postIds: number[], viewerId: number, perPost = 2) {
   const ids = [...new Set(postIds)];
   const byPost = new Map<number, FeedComment[]>();
   if (!ids.length) return byPost;
   const rows = await all<FeedComment>(
-    `SELECT c.*, u.username, u.display_name FROM comments c JOIN users u ON u.id = c.user_id
-     WHERE c.post_id IN (${ids.map(() => "?").join(",")}) ORDER BY c.created_at`,
-    ...ids,
+    `SELECT * FROM (
+       SELECT x.*, ROW_NUMBER() OVER (PARTITION BY x.post_id ORDER BY x.likes DESC, x.created_at) AS rank
+       FROM (
+         SELECT ${COMMENT_COLS} FROM comments c JOIN users u ON u.id = c.user_id
+         WHERE c.post_id IN (${ids.map(() => "?").join(",")})
+       ) x
+     ) ranked WHERE rank <= ${perPost}
+     ORDER BY post_id, likes DESC, created_at`,
+    viewerId, ...ids,
   );
   for (const c of rows) {
     if (!byPost.has(c.post_id)) byPost.set(c.post_id, []);
@@ -181,4 +196,24 @@ export async function profileStats(userId: number, viewerId: number): Promise<Pr
     viewerId,
   );
   return row;
+}
+
+/** Every comment on a post: most 🔥 first, then oldest. */
+export function allComments(postId: number, viewerId: number) {
+  return all<FeedComment>(
+    `SELECT ${COMMENT_COLS} FROM comments c JOIN users u ON u.id = c.user_id
+     WHERE c.post_id = ? ORDER BY likes DESC, c.created_at`,
+    viewerId, postId,
+  );
+}
+
+/** One post with counts and the viewer's 🔥/repost state, if they may see it. */
+export async function onePost(postId: number, viewerId: number) {
+  const rows = await loadItems(
+    `SELECT id AS post_id, created_at AS sort_at, NULL::int AS reposter_id, 'p' AS kind FROM posts WHERE id = ?`,
+    [postId],
+    viewerId,
+    1,
+  );
+  return rows[0];
 }

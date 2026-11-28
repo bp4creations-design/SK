@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { addComment, deletePost, toggleLike, toggleRepost } from "@/app/actions";
+import { addComment, deletePost, toggleCommentLike, toggleLike, toggleRepost } from "@/app/actions";
 import { formatPrice } from "@/lib/odds-math";
 import type { FeedComment, FeedPost } from "@/lib/posts";
 import { LocalTime } from "./ui";
@@ -26,14 +26,20 @@ export function PostCard({
   viewerId,
   now,
   canModerate = false,
+  detail = false,
 }: {
   post: FeedPost;
+  /** In the feed: the top comments to preview. On the post's own page, pass [] and list them there. */
   comments: FeedComment[];
   viewerId: number;
   now: number;
   /** The viewer moderates the team this post is in, so they may remove it. */
   canModerate?: boolean;
+  /** Rendered on the post's own page (/p/[id]), which lists every comment below it. */
+  detail?: boolean;
 }) {
+  const postUrl = `/p/${post.id}`;
+  const more = post.comment_count - comments.length;
   const verified = !!post.verified;
   const hasSlip = post.pick || post.odds != null || post.stake != null || post.payout != null;
   const profile = `/u/${post.username}`;
@@ -71,6 +77,7 @@ export function PostCard({
         {(post.user_id === viewerId || canModerate) && (
           <form action={deletePost}>
             <input type="hidden" name="post_id" value={post.id} />
+            {detail && <input type="hidden" name="from" value="post" />}
             <button
               className="text-xs text-muted hover:text-loss"
               title={post.user_id === viewerId ? "Delete post" : "Remove post (moderator)"}
@@ -116,18 +123,26 @@ export function PostCard({
             ↻ {post.reposts}
           </button>
         </form>
-        <span className="text-muted">💬 {post.comment_count}</span>
+        {detail ? (
+          <span className="text-muted">💬 {post.comment_count}</span>
+        ) : (
+          <Link href={postUrl} className="text-muted hover:text-foreground" title="Comments">💬 {post.comment_count}</Link>
+        )}
       </div>
 
-      {comments.length > 0 && (
-        <ul className="grid gap-2 border-t border-line px-4 py-3 text-sm">
-          {comments.map((c) => (
-            <li key={c.id}>
-              <Link href={`/u/${c.username}`} className="font-bold hover:underline">{c.display_name}</Link>{" "}
-              <span className="text-foreground/90">{c.body}</span>
-            </li>
-          ))}
-        </ul>
+      {!detail && comments.length > 0 && (
+        <div className="border-t border-line px-4 py-2">
+          <ul className="grid">
+            {comments.map((c) => (
+              <CommentItem key={c.id} c={c} now={now} href={postUrl} />
+            ))}
+          </ul>
+          {more > 0 && (
+            <Link href={postUrl} className="block py-2 text-sm font-semibold text-muted hover:text-foreground">
+              View all {post.comment_count} comments
+            </Link>
+          )}
+        </div>
       )}
       <form action={addComment} className="flex gap-2 border-t border-line px-4 py-3">
         <input type="hidden" name="post_id" value={post.id} />
@@ -135,6 +150,47 @@ export function PostCard({
         <button className="btn-ghost">Reply</button>
       </form>
     </article>
+  );
+}
+
+/**
+ * One comment with its 🔥 button. In the feed, tapping the comment opens the post's
+ * page with every comment (pass `href`).
+ */
+export function CommentItem({ c, now, href }: { c: FeedComment; now: number; href?: string }) {
+  const text = (
+    <>
+      <span className="font-semibold">{c.display_name}</span>{" "}
+      <span className="text-xs text-muted">
+        <LocalTime t={c.created_at} now={now} />
+      </span>
+      <span className="block whitespace-pre-wrap text-foreground/90">{c.body}</span>
+    </>
+  );
+  return (
+    <li className="flex items-start gap-3 py-2 text-sm">
+      <Link href={`/u/${c.username}`} className="mt-0.5">
+        <Avatar name={c.display_name} src={c.avatar} size="size-7" />
+      </Link>
+      {href ? (
+        <Link href={href} className="min-w-0 flex-1">{text}</Link>
+      ) : (
+        <div className="min-w-0 flex-1">{text}</div>
+      )}
+      <form action={toggleCommentLike}>
+        <input type="hidden" name="comment_id" value={c.id} />
+        <button
+          className={`flex min-w-10 flex-col items-center rounded-lg px-1 py-0.5 text-xs ${
+            c.liked ? "font-semibold text-gold" : "text-muted grayscale hover:text-foreground hover:grayscale-0"
+          }`}
+          title={c.liked ? "Remove fire" : "Fire"}
+          aria-label={`${c.liked ? "Remove fire from" : "Fire"} comment by ${c.display_name}, ${c.likes} so far`}
+        >
+          <span className="text-base leading-none" aria-hidden>🔥</span>
+          <span className="tabular">{c.likes}</span>
+        </button>
+      </form>
+    </li>
   );
 }
 

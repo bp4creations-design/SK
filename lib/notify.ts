@@ -6,6 +6,7 @@ export type NotificationType =
   | "like"
   | "repost"
   | "comment"
+  | "comment_like"
   | "challenge_offer"
   | "challenge_open"
   | "challenge_accepted"
@@ -32,7 +33,7 @@ export type Notification = {
 };
 
 /** Toggle-style events (follow, 🔥, repost) only notify once per actor and target. */
-const ONCE: NotificationType[] = ["follow", "like", "repost"];
+const ONCE: NotificationType[] = ["follow", "like", "repost", "comment_like"];
 
 /**
  * Sends a notification. Skips notifying people about their own actions.

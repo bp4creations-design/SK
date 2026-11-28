@@ -214,7 +214,7 @@ async function TabContent({
     };
     return <p className="py-10 text-center text-muted">{empty[tab]}</p>;
   }
-  const comments = await commentsFor(items.map((p) => p.id));
+  const comments = await commentsFor(items.map((p) => p.id), viewerId);
   const now = requestNow();
   return (
     <>

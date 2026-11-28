@@ -21,7 +21,7 @@ export default async function TeamPage({ params }: PageProps<"/teams/[slug]">) {
   const mod = isMod(team.my_role);
   const isOwner = team.my_role === "owner";
   const [posts, members] = await Promise.all([teamPosts(team.id, user.id), teamMembers(team.id)]);
-  const comments = await commentsFor(posts.map((p) => p.id));
+  const comments = await commentsFor(posts.map((p) => p.id), user.id);
   const now = requestNow();
   // Private teams can be joined with the button only by members of the team's rivalry.
   const canJoin = !team.is_private || (team.league_id !== null && (await isMember(team.league_id, user.id)));
