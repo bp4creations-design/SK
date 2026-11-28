@@ -15,6 +15,7 @@ import {
   otherPick,
   type MarketKey,
 } from "@/lib/odds-math";
+import { isTeamMember, TEAM_SLUG } from "@/lib/teams";
 import { saveImage } from "@/lib/uploads";
 import { weekKey } from "@/lib/week";
 
@@ -93,6 +94,10 @@ export async function createPost(_: FormState, fd: FormData): Promise<FormState>
   const payout = num("payout");
   const ok = (n: number | null) => n === null || (Number.isFinite(n) && n >= 0 && n < 1e12);
   if (!ok(stake) || !ok(payout)) return { error: "Stake and payout must be numbers." };
+  const teamId = str(fd, "team_id") ? int(fd, "team_id") : null;
+  if (teamId !== null && (Number.isNaN(teamId) || !(await isTeamMember(teamId, user.id)))) {
+    return { error: "Join that team to post in it." };
+  }
   let image: string | null;
   try {
     image = await saveImage(fd.get("image"));
@@ -100,9 +105,9 @@ export async function createPost(_: FormState, fd: FormData): Promise<FormState>
     return { error: (e as Error).message };
   }
   await run(
-    `INSERT INTO posts (user_id, body, pick, odds, stake, payout, image, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    user.id, body, pick, odds, stake, payout, image, Date.now(),
+    `INSERT INTO posts (user_id, body, pick, odds, stake, payout, image, team_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    user.id, body, pick, odds, stake, payout, image, teamId, Date.now(),
   );
   revalidateFeeds();
   return { ok: "Posted!" };
@@ -138,6 +143,82 @@ export async function toggleRepost(fd: FormData) {
   revalidateFeeds();
 }
 
+// ------------------------------------------------------------------ follows & teams
+
+export async function toggleFollow(fd: FormData) {
+  const user = await requireUser();
+  const target = int(fd, "user_id");
+  if (Number.isNaN(target) || target === user.id) return;
+  const removed = await run("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?", user.id, target);
+  if (!removed.changes) {
+    await run(
+      `INSERT INTO follows (follower_id, followee_id, created_at) SELECT ?, id, ? FROM users WHERE id = ?
+       ON CONFLICT DO NOTHING`,
+      user.id, Date.now(), target,
+    );
+  }
+  revalidateFeeds();
+}
+
+export async function toggleTeam(fd: FormData) {
+  const user = await requireUser();
+  const teamId = int(fd, "team_id");
+  if (Number.isNaN(teamId)) return;
+  const left = await run("DELETE FROM team_members WHERE team_id = ? AND user_id = ?", teamId, user.id);
+  if (!left.changes) {
+    await run(
+      `INSERT INTO team_members (team_id, user_id, joined_at) SELECT id, ?, ? FROM teams WHERE id = ?
+       ON CONFLICT DO NOTHING`,
+      user.id, Date.now(), teamId,
+    );
+  }
+  revalidateFeeds();
+}
+
+export async function createTeam(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const slug = str(fd, "slug").toLowerCase().replace(/^t\//, "");
+  const name = str(fd, "name") || slug;
+  const description = str(fd, "description").slice(0, 300);
+  if (!TEAM_SLUG.test(slug)) return { error: "Team handle must be 3–21 letters, numbers or underscores." };
+  if (name.length > 50) return { error: "Team name is too long (50 max)." };
+  const created = await tx(async () => {
+    const team = await one<{ id: number }>(
+      `INSERT INTO teams (slug, name, description, created_by, created_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (slug) DO NOTHING RETURNING id`,
+      slug, name, description, user.id, Date.now(),
+    );
+    if (team) {
+      await run("INSERT INTO team_members (team_id, user_id, joined_at) VALUES (?, ?, ?)", team.id, user.id, Date.now());
+    }
+    return team;
+  });
+  if (!created) return { error: `t/${slug} is taken. Try another handle.` };
+  revalidateFeeds();
+  redirect(`/teams/${slug}`);
+}
+
+/** Leaves a Team Rivalry. Blocked while you still have tokens riding on games there. */
+export async function leaveLeague(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const leagueId = int(fd, "league_id");
+  if (Number.isNaN(leagueId)) return { error: "Rivalry not found." };
+  const action = await one<{ n: number }>(
+    `SELECT (
+       (SELECT COUNT(*) FROM bets WHERE league_id = ? AND user_id = ? AND status = 'pending') +
+       (SELECT COUNT(*) FROM challenges WHERE league_id = ? AND status IN ('open','accepted')
+          AND (challenger_id = ? OR (opponent_id = ? AND status = 'accepted')))
+     )::int AS n`,
+    leagueId, user.id, leagueId, user.id, user.id,
+  );
+  if (action && action.n > 0) {
+    return { error: "You still have bets or challenges in play here. Leave once they settle (or cancel open challenges)." };
+  }
+  await run("DELETE FROM league_members WHERE league_id = ? AND user_id = ?", leagueId, user.id);
+  revalidateFeeds();
+  redirect("/rivalry");
+}
+
 /** Posts show up on the feed and on profiles, so refresh every page. */
 function revalidateFeeds() {
   revalidatePath("/", "layout");
@@ -163,7 +244,7 @@ export async function deletePost(fd: FormData) {
   revalidateFeeds();
 }
 
-// ------------------------------------------------------------------ groups
+// ------------------------------------------------------------------ team rivalry (fantasy leagues)
 
 function inviteCode() {
   // No 0/O/1/I so codes are easy to read out loud.
@@ -175,7 +256,7 @@ export async function createLeague(_: FormState, fd: FormData): Promise<FormStat
   const user = await requireUser();
   const name = str(fd, "name");
   const bankroll = int(fd, "bankroll");
-  if (!name || name.length > 50) return { error: "Give the group a name (50 characters max)." };
+  if (!name || name.length > 50) return { error: "Give the rivalry a name (50 characters max)." };
   if (!(bankroll >= 100 && bankroll <= 1_000_000)) {
     return { error: "Weekly tokens must be between 100 and 1,000,000." };
   }
@@ -194,19 +275,19 @@ export async function createLeague(_: FormState, fd: FormData): Promise<FormStat
     );
     return league.id;
   });
-  redirect(`/groups/${id}`);
+  redirect(`/rivalry/${id}`);
 }
 
 export async function joinLeague(_: FormState, fd: FormData): Promise<FormState> {
   const user = await requireUser();
   const code = str(fd, "code").toUpperCase();
   const league = await one<{ id: number }>("SELECT id FROM leagues WHERE invite_code = ?", code);
-  if (!league) return { error: "No group with that invite code." };
+  if (!league) return { error: "No rivalry with that invite code." };
   await run(
     "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
     league.id, user.id, Date.now(),
   );
-  redirect(`/groups/${league.id}`);
+  redirect(`/rivalry/${league.id}`);
 }
 
 // ------------------------------------------------------------------ betting
@@ -215,7 +296,7 @@ async function loadBetContext(fd: FormData) {
   const user = await requireUser();
   await syncGames();
   const league = await getLeague(int(fd, "league_id"));
-  if (!league || !(await isMember(league.id, user.id))) throw new UserError("You're not in this group.");
+  if (!league || !(await isMember(league.id, user.id))) throw new UserError("You're not in this rivalry.");
   const game = await getGame(str(fd, "game_id"));
   if (!game) throw new UserError("Game not found.");
   if (game.commence_time <= Date.now() || game.completed) {
@@ -251,7 +332,7 @@ export async function placeBet(_: FormState, fd: FormData): Promise<FormState> {
         outcome.price, stake, Date.now(),
       );
     });
-    revalidatePath(`/groups/${league.id}`, "layout");
+    revalidatePath(`/rivalry/${league.id}`, "layout");
     return {
       ok: `Locked in ${describePick(market, outcome.name, outcome.point)} for ${stake} tokens. Pays ${bookPayout(stake, outcome.price)} if it hits.`,
     };
@@ -269,7 +350,7 @@ export async function createChallenge(_: FormState, fd: FormData): Promise<FormS
     if (opponentId !== null) {
       if (opponentId === user.id) throw new UserError("You can't challenge yourself.");
       if (!Number.isInteger(opponentId) || !(await isMember(league.id, opponentId))) {
-        throw new UserError("That person isn't in this group.");
+        throw new UserError("That person isn't in this rivalry.");
       }
     }
     const fair = noVigProbs(outcomes)[idx];
@@ -286,7 +367,7 @@ export async function createChallenge(_: FormState, fd: FormData): Promise<FormS
         user.id, opponentId, stake, oppStake, Date.now(),
       );
     });
-    revalidatePath(`/groups/${league.id}`, "layout");
+    revalidatePath(`/rivalry/${league.id}`, "layout");
     return {
       ok: `Challenge sent: you take ${describePick(market, outcome.name, outcome.point)} for ${stake}, they risk ${oppStake}. Winner takes ${stake + oppStake}.`,
     };
@@ -338,7 +419,7 @@ export async function respondChallenge(fd: FormData) {
   } catch (e) {
     if (!(e instanceof UserError)) throw e;
   }
-  revalidatePath(`/groups/${c.league_id}`, "layout");
+  revalidatePath(`/rivalry/${c.league_id}`, "layout");
 }
 
 /** Shares a settled in-app win to the public feed as a verified post. */
@@ -407,5 +488,5 @@ export async function simulateFinish(fd: FormData) {
   await requireUser();
   await mockFinishNow(str(fd, "game_id"));
   const leagueId = int(fd, "league_id");
-  if (!Number.isNaN(leagueId)) revalidatePath(`/groups/${leagueId}`, "layout");
+  if (!Number.isNaN(leagueId)) revalidatePath(`/rivalry/${leagueId}`, "layout");
 }

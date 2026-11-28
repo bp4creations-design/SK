@@ -10,7 +10,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000, sign up, create a group and share the invite link.
+Open http://localhost:3000, sign up, join or create a Team, and start a Team Rivalry to share the invite link.
 
 With no API key it runs on **sample games and odds**, and each pending bet gets a
 **⏩ Sim final** button so you can watch bets settle right away.
@@ -39,10 +39,13 @@ Refreshes happen when someone loads a page or when `/api/cron/sync` is called.
 
 | | |
 |---|---|
-| **Weekly bankroll** | Each group sets a token amount (default 1,000). Every member starts each week (Mon 12 AM ET to Sun night) with exactly that. |
+| **Team Rivalry** | The fantasy side: private leagues joined by invite link. Each rivalry sets a token amount (default 1,000). Every member starts each week (Mon 12 AM ET to Sun night) with exactly that. |
 | **Bet vs. the book** | Moneyline, spread and total at the DraftKings price. A win pays standard American-odds payouts in tokens. Lines lock at kickoff. |
-| **Head-to-head** | Challenge one friend, or leave it open to anyone in the group. The house edge is removed: the two DK prices are normalized to fair win probabilities, and the opponent's stake is set so neither side has an edge (`yourStake × (1−p) / p`). On a −110/−110 spread that's an even-money bet. Winner takes the pot; a push refunds both. Unaccepted challenges are refunded at kickoff. |
-| **Weekly crown** | Whoever holds the most tokens when the week ends wins it. Crowns are tallied all season on the group page. |
+| **Head-to-head** | Challenge one friend, or leave it open to anyone in the rivalry. The house edge is removed: the two DK prices are normalized to fair win probabilities, and the opponent's stake is set so neither side has an edge (`yourStake × (1−p) / p`). On a −110/−110 spread that's an even-money bet. Winner takes the pot; a push refunds both. Unaccepted challenges are refunded at kickoff. |
+| **Weekly crown** | Whoever holds the most tokens when the week ends wins it. Crowns are tallied all season on the rivalry page. |
+| **Teams** | Public, subreddit-style communities (`t/handle`). Anyone can create, join or leave one, and post into teams they've joined. |
+| **Following** | Follow other users from their profile. The feed's Following tab shows people you follow plus posts in your teams. |
+| **Profiles** | `/u/username`: follower counts, rivalry record, and Posts, Reposts, Likes and Teams tabs. |
 | **Feed** | Post real-life wins (pick, odds, stake, payout, slip screenshot), give 🔥 and comment. In-app wins can be shared with one click and get an "In-app win" badge. |
 
 ## Code map

@@ -51,7 +51,14 @@ export function PostCard({
               @{post.username} · <LocalTime t={post.created_at} now={now} />
             </span>
           </div>
-          {verified && <span className="text-xs text-win">✔ In-app win (tokens)</span>}
+          <div className="flex flex-wrap gap-x-2 text-xs">
+            {post.team_slug && (
+              <Link href={`/teams/${post.team_slug}`} className="font-semibold text-brand hover:underline">
+                t/{post.team_slug}
+              </Link>
+            )}
+            {verified && <span className="text-win">✔ In-app win (tokens)</span>}
+          </div>
         </div>
         {post.user_id === viewerId && (
           <form action={deletePost}>

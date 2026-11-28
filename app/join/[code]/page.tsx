@@ -14,17 +14,17 @@ export default async function JoinPage({ params }: PageProps<"/join/[code]">) {
     code.toUpperCase(),
   );
   if (!league) return <p className="card p-6 text-muted">That invite link isn’t valid.</p>;
-  if (await isMember(league.id, user.id)) redirect(`/groups/${league.id}`);
+  if (await isMember(league.id, user.id)) redirect(`/rivalry/${league.id}`);
   return (
     <div className="card mx-auto max-w-md p-6 text-center">
-      <p className="text-muted">You’ve been invited to</p>
+      <p className="text-muted">You’ve been invited to the Team Rivalry</p>
       <h1 className="my-2 text-2xl font-bold">{league.name}</h1>
       <p className="mb-4 text-sm text-muted">
         Everyone starts each week with {league.weekly_bankroll.toLocaleString()} tokens.
       </p>
       <ActionForm action={joinLeague} className="grid gap-2">
         <input type="hidden" name="code" value={code} />
-        <SubmitButton pendingText="Joining…">Join group</SubmitButton>
+        <SubmitButton pendingText="Joining…">Join rivalry</SubmitButton>
       </ActionForm>
     </div>
   );

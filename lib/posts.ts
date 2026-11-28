@@ -23,6 +23,9 @@ export type FeedPost = {
   /** Set when this item is someone's repost. */
   reposter_name: string | null;
   reposter_username: string | null;
+  /** Set when the post was made in a team. */
+  team_slug: string | null;
+  team_name: string | null;
 };
 
 export type FeedComment = {
@@ -45,6 +48,7 @@ async function loadItems(itemsSql: string, itemsParams: Param[], viewerId: numbe
     `SELECT item.kind || '-' || p.id || '-' || COALESCE(item.reposter_id, 0) AS item_key,
        p.*, u.username, u.display_name,
        ru.display_name AS reposter_name, ru.username AS reposter_username,
+       t.slug AS team_slug, t.name AS team_name,
        (SELECT COUNT(*)::int FROM post_likes l WHERE l.post_id = p.id) AS likes,
        EXISTS (SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked,
        (SELECT COUNT(*)::int FROM reposts r WHERE r.post_id = p.id) AS reposts,
@@ -54,19 +58,45 @@ async function loadItems(itemsSql: string, itemsParams: Param[], viewerId: numbe
      JOIN posts p ON p.id = item.post_id
      JOIN users u ON u.id = p.user_id
      LEFT JOIN users ru ON ru.id = item.reposter_id
+     LEFT JOIN teams t ON t.id = p.team_id
      ORDER BY item.sort_at DESC
      LIMIT ${limit}`,
     viewerId, viewerId, ...itemsParams,
   );
 }
 
-/** Everyone's posts plus reposts, newest first. */
-export function feedPosts(viewerId: number) {
+/**
+ * "all": everyone's posts plus reposts.
+ * "following": your own posts, posts and reposts by people you follow, and posts in your teams.
+ */
+export function feedPosts(viewerId: number, mode: "all" | "following" = "all") {
+  if (mode === "all") {
+    return loadItems(
+      `SELECT id AS post_id, created_at AS sort_at, NULL::int AS reposter_id, 'p' AS kind FROM posts
+       UNION ALL
+       SELECT post_id, created_at, user_id, 'r' FROM reposts`,
+      [],
+      viewerId,
+    );
+  }
   return loadItems(
     `SELECT id AS post_id, created_at AS sort_at, NULL::int AS reposter_id, 'p' AS kind FROM posts
+     WHERE user_id = ?
+        OR user_id IN (SELECT followee_id FROM follows WHERE follower_id = ?)
+        OR team_id IN (SELECT team_id FROM team_members WHERE user_id = ?)
      UNION ALL
-     SELECT post_id, created_at, user_id, 'r' FROM reposts`,
-    [],
+     SELECT post_id, created_at, user_id, 'r' FROM reposts
+     WHERE user_id IN (SELECT followee_id FROM follows WHERE follower_id = ?)`,
+    [viewerId, viewerId, viewerId, viewerId],
+    viewerId,
+  );
+}
+
+export function teamPosts(teamId: number, viewerId: number) {
+  return loadItems(
+    `SELECT id AS post_id, created_at AS sort_at, NULL::int AS reposter_id, 'p' AS kind
+     FROM posts WHERE team_id = ?`,
+    [teamId],
     viewerId,
   );
 }
@@ -122,10 +152,11 @@ export type ProfileStats = {
   wins: number;
   losses: number;
   pushes: number;
-  groups: number;
+  rivalries: number;
+  teams: number;
 };
 
-/** Counts for the profile header. The record covers every group the user plays in. */
+/** Counts for the profile header. The record covers every Team Rivalry the user plays in. */
 export async function profileStats(userId: number): Promise<ProfileStats> {
   const [row] = await all<ProfileStats>(
     `SELECT
@@ -140,8 +171,9 @@ export async function profileStats(userId: number): Promise<ProfileStats> {
        (SELECT COUNT(*)::int FROM bets WHERE user_id = ? AND status = 'push')
          + (SELECT COUNT(*)::int FROM challenges WHERE status = 'push'
               AND (challenger_id = ? OR opponent_id = ?)) AS pushes,
-       (SELECT COUNT(*)::int FROM league_members WHERE user_id = ?) AS groups`,
-    userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId,
+       (SELECT COUNT(*)::int FROM league_members WHERE user_id = ?) AS rivalries,
+       (SELECT COUNT(*)::int FROM team_members WHERE user_id = ?) AS teams`,
+    ...Array<number>(14).fill(userId),
   );
   return row;
 }

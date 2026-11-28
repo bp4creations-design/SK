@@ -245,7 +245,7 @@ function Slip({
             <label className="grid gap-1 text-sm">
               <span className="text-muted">Opponent</span>
               <select name="opponent_id" value={opponent} onChange={(e) => setOpponent(e.target.value)}>
-                <option value="">Open to anyone in the group</option>
+                <option value="">Open to anyone in the rivalry</option>
                 {friends.map((f) => (
                   <option key={f.id} value={f.id}>{f.display_name}</option>
                 ))}

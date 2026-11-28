@@ -30,6 +30,12 @@ body {
   font-family: var(--font-geist-sans), system-ui, sans-serif;
 }
 
+/* Grid items default to min-width: auto, so one long line of text (even one set to
+   truncate) can stretch the whole page on phones. Let them shrink instead. */
+.grid > * {
+  min-width: 0;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }

@@ -6,7 +6,7 @@ import { isMock, oddsStatus, syncGames, upcomingGames } from "@/lib/odds";
 import { requestNow } from "@/lib/week";
 import { OddsBoard } from "@/components/OddsBoard";
 
-export default async function BetPage({ params }: PageProps<"/groups/[id]/bet">) {
+export default async function BetPage({ params }: PageProps<"/rivalry/[id]/bet">) {
   const user = await requireUser();
   const league = await getLeague(Number((await params).id));
   if (!league || !(await isMember(league.id, user.id))) notFound();
@@ -35,7 +35,7 @@ export default async function BetPage({ params }: PageProps<"/groups/[id]/bet">)
     <div className="grid gap-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <Link href={`/groups/${league.id}`} className="text-sm text-muted hover:text-foreground">← {league.name}</Link>
+          <Link href={`/rivalry/${league.id}`} className="text-sm text-muted hover:text-foreground">← {league.name}</Link>
           <h1 className="text-2xl font-bold">Betting board</h1>
           <p className="text-sm text-muted">
             {mock ? (

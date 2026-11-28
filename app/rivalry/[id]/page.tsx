@@ -10,6 +10,7 @@ import { requestNow, weekEnds, weekKey, weekLabel } from "@/lib/week";
 import { respondChallenge, shareWin, simulateFinish } from "../../actions";
 import { LocalTime, SubmitButton } from "@/components/ui";
 import { CopyButton } from "@/components/CopyButton";
+import { LeaveRivalry } from "@/components/LeaveRivalry";
 
 type BetRow = {
   id: number; user_id: number; league_id: number; game_id: string; display_name: string; market: MarketKey; selection: string;
@@ -25,7 +26,7 @@ type ChallengeRow = {
   home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
 };
 
-export default async function GroupPage({ params }: PageProps<"/groups/[id]">) {
+export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">) {
   const user = await requireUser();
   const league = await getLeague(Number((await params).id));
   if (!league || !(await isMember(league.id, user.id))) notFound();
@@ -66,7 +67,7 @@ export default async function GroupPage({ params }: PageProps<"/groups/[id]">) {
     <div className="grid gap-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <Link href="/groups" className="text-sm text-muted hover:text-foreground">← Groups</Link>
+          <Link href="/rivalry" className="text-sm text-muted hover:text-foreground">← Team Rivalry</Link>
           <h1 className="text-3xl font-black tracking-tight">{league.name}</h1>
           <p className="text-sm text-muted">
             {weekLabel(week)} · ends <LocalTime t={weekEnds(week)} /> · {league.weekly_bankroll.toLocaleString()} tokens each week
@@ -77,7 +78,7 @@ export default async function GroupPage({ params }: PageProps<"/groups/[id]">) {
             <div className="text-xs uppercase tracking-wide text-muted">Your tokens</div>
             <div className="tabular text-2xl font-black text-gold">{myBalance.toLocaleString()} 🪙</div>
           </div>
-          <Link href={`/groups/${league.id}/bet`} className="btn">Place bets →</Link>
+          <Link href={`/rivalry/${league.id}/bet`} className="btn">Place bets →</Link>
         </div>
       </div>
 
@@ -135,7 +136,7 @@ export default async function GroupPage({ params }: PageProps<"/groups/[id]">) {
             <h2 className="border-b border-line px-4 py-3 font-bold">Your bets this week</h2>
             {myBets.length === 0 ? (
               <p className="px-4 py-6 text-sm text-muted">
-                No bets yet. <Link href={`/groups/${league.id}/bet`} className="text-brand hover:underline">Open the board</Link>.
+                No bets yet. <Link href={`/rivalry/${league.id}/bet`} className="text-brand hover:underline">Open the board</Link>.
               </p>
             ) : (
               <ul className="divide-y divide-line">
@@ -146,7 +147,7 @@ export default async function GroupPage({ params }: PageProps<"/groups/[id]">) {
 
           {othersBets.length > 0 && (
             <section className="card">
-              <h2 className="border-b border-line px-4 py-3 font-bold">Group action</h2>
+              <h2 className="border-b border-line px-4 py-3 font-bold">Rivalry action</h2>
               <ul className="divide-y divide-line">
                 {othersBets.map((b) => <BetItem key={b.id} b={b} now={now} />)}
               </ul>
@@ -188,6 +189,7 @@ export default async function GroupPage({ params }: PageProps<"/groups/[id]">) {
               </ul>
             )}
           </div>
+          <LeaveRivalry leagueId={league.id} name={league.name} />
         </aside>
       </div>
     </div>
