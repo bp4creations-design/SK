@@ -88,3 +88,8 @@ export function dayStarts(key: string) {
 export function shortDate(key: string) {
   return new Date(key + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
+
+/** "Sun, Nov 29": a calendar day as players think of it (Eastern), not shifted into the viewer's time zone. */
+export function dayLabel(key: string) {
+  return new Date(key + "T00:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+}

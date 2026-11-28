@@ -17,7 +17,6 @@ import {
   pastChampions,
   periodKey,
   periodName,
-  periodRange,
   seasonLeaderboard,
   standings,
   tokensSummary,
@@ -27,7 +26,7 @@ import {
 import { isMock, syncGames } from "@/lib/odds";
 import { cashOutOffer, describePick, formatPrice, otherPick, type MarketKey } from "@/lib/odds-math";
 import { CashOutButton } from "@/components/CashOutButton";
-import { daysBetween, requestNow } from "@/lib/week";
+import { addDays, dayLabel, daysBetween, requestNow } from "@/lib/week";
 import { respondChallenge, shareWin, simulateFinish } from "../../actions";
 import { LocalTime, SubmitButton } from "@/components/ui";
 import { CopyButton } from "@/components/CopyButton";
@@ -75,6 +74,8 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const champions = await pastChampions(league, now);
   const isOwner = league.owner_id === user.id;
   const anyPlayed = seasonTable.some((r) => r.played > 0);
+  // A one-time challenge has no season to speak of: skip the season table, crowns list and wording.
+  const oneTime = season.periods === 1;
 
   const bets = await all<BetRow>(
     `SELECT b.*, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score, g.markets
@@ -106,17 +107,17 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
           <Link href="/rivalry" className="text-sm text-muted hover:text-foreground">← Team Rivalry</Link>
           <h1 className="text-3xl font-black tracking-tight">{league.name}</h1>
           <p className="text-sm text-muted">
-            Season {season.number} ·{" "}
+            {oneTime ? "One-time challenge" : `Season ${season.number}`} ·{" "}
             {state.status === "active" ? (
-              <>{periodName(season, state.index)} of {season.periods} ({periodRange(season, state.index)}) · ends <LocalTime t={state.endsAt} /></>
+              <>{periodName(season, state.index)} of {season.periods} · runs through {dayLabel(addDays(periodKey(season, state.index), season.period_days - 1))}</>
             ) : state.status === "upcoming" ? (
-              <>starts <LocalTime t={state.seasonStartsAt} /></>
+              <>starts {dayLabel(season.start_key)}</>
             ) : (
               <>final</>
             )}
           </p>
           <p className="text-sm text-muted">
-            {tokensSummary(season)} · {season.periods} challenge{season.periods === 1 ? "" : "s"} this season
+            {oneTime ? `${season.bankroll.toLocaleString()} tokens each` : `${tokensSummary(season)} · ${season.periods} challenges this season`}
           </p>
           {subSlug && (
             <Link href={`/teams/${subSlug}`} className="mt-1 inline-block text-sm font-semibold text-brand hover:underline">
@@ -124,13 +125,13 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
             </Link>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto sm:gap-4">
           {isOwner && (
             <Link href={`/rivalry/${league.id}/settings`} className="btn-ghost">⚙️ Settings</Link>
           )}
           {myBalance !== null && week && (
             <>
-              <div className="text-right">
+              <div className="ml-auto text-right sm:ml-0">
                 <div className="text-xs uppercase tracking-wide text-muted">
                   Your tokens{week !== key ? ` · ${periodName(season, indexOf(week))}` : ""}
                 </div>
@@ -156,7 +157,9 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
             />
           )}
 
-          <SeasonTable rows={seasonTable} me={user.id} season={season} anyPlayed={anyPlayed} over={state.status === "over"} />
+          {!oneTime && (
+            <SeasonTable rows={seasonTable} me={user.id} season={season} anyPlayed={anyPlayed} over={state.status === "over"} />
+          )}
 
           {week && (
           <section className="card overflow-hidden">
@@ -240,7 +243,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
             <p className="mb-2 font-mono text-2xl font-bold tracking-widest">{league.invite_code}</p>
             <CopyButton text={inviteUrl} label="Copy invite link" />
           </div>
-          <div className="card p-4">
+          {!oneTime && <div className="card p-4">
             <h2 className="mb-2 font-bold">Season {season.number} crowns 👑</h2>
             {winners.length === 0 ? (
               <p className="text-sm text-muted">The first crown goes out when {periodName(season, 0)} ends.</p>
@@ -256,7 +259,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
                 ))}
               </ul>
             )}
-          </div>
+          </div>}
           {champions.length > 0 && (
             <div className="card p-4">
               <h2 className="mb-2 font-bold">Past seasons 🏆</h2>
@@ -291,9 +294,14 @@ function SeasonBanner({ season, status, startsAt, champion, isOwner, leagueId, b
     <section className="card grid gap-2 border-brand/50 p-4">
       {status === "upcoming" ? (
         <>
-          <h2 className="font-bold">Season {season.number} starts <LocalTime t={startsAt} /></h2>
+          <h2 className="font-bold">
+            {season.periods === 1 ? "Challenge" : `Season ${season.number}`} starts {dayLabel(season.start_key)}
+            <span className="sr-only"> (<LocalTime t={startsAt} />)</span>
+          </h2>
           <p className="text-sm text-muted">
-            {season.periods} challenge{season.periods === 1 ? "" : "s"}, each lasting {durationText(season.period_days)}. Tokens: {tokensSummary(season)}.
+            {season.periods === 1
+              ? `One challenge lasting ${durationText(season.period_days)}. Everyone starts with ${season.bankroll.toLocaleString()} tokens; most at the end wins.`
+              : `${season.periods} challenges, each lasting ${durationText(season.period_days)}. Tokens: ${tokensSummary(season)}.`}
           </p>
           {bettingOpen && (
             <p className="text-sm font-semibold text-win">Betting is already open, so get your picks in early.</p>

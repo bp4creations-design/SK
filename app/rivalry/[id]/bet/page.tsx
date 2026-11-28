@@ -16,7 +16,7 @@ import {
   periodRange,
 } from "@/lib/leagues";
 import { isMock, oddsStatus, syncGames, upcomingGames } from "@/lib/odds";
-import { dayStarts, requestNow } from "@/lib/week";
+import { dayLabel, dayStarts, requestNow } from "@/lib/week";
 import { LocalTime } from "@/components/ui";
 import { OddsBoard } from "@/components/OddsBoard";
 
@@ -95,7 +95,7 @@ export default async function BetPage({ params, searchParams }: PageProps<"/riva
           <h1 className="text-2xl font-bold">Betting board</h1>
           <p className="text-sm text-muted">
             {periodName(season, ci)} of {season.periods} ({periodRange(season, ci)})
-            {startsAt > now ? <> · starts <LocalTime t={startsAt} /></> : " · live now"}
+            {startsAt > now ? <> · starts {dayLabel(periodKey(season, ci))}</> : " · live now"}
           </p>
           <p className="text-sm text-muted">
             {mock ? (

@@ -5,18 +5,16 @@ import {
   challengeTokens,
   getLeague,
   isMember,
-  durationText,
   liveChallenge,
   periodName,
   periodRange,
   SEASON_LIMITS,
   seasonEndKey,
-  tokensSummary,
 } from "@/lib/leagues";
 import { one } from "@/lib/db";
-import { addDays, dayKey, requestNow, shortDate } from "@/lib/week";
+import { addDays, dayKey, dayLabel, requestNow } from "@/lib/week";
 import { startNextSeason, updateRivalrySettings } from "../../../actions";
-import { ActionForm, LocalTime, SubmitButton } from "@/components/ui";
+import { ActionForm, SubmitButton } from "@/components/ui";
 import { SeasonFields } from "@/components/SeasonFields";
 
 export default async function RivalrySettingsPage({ params }: PageProps<"/rivalry/[id]/settings">) {
@@ -52,26 +50,20 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
       <div>
         <Link href={`/rivalry/${league.id}`} className="text-sm text-muted hover:text-foreground">← {league.name}</Link>
         <h1 className="text-2xl font-bold">Rivalry settings</h1>
-        <p className="text-sm text-muted">
-          A season is a run of back-to-back challenges. Everyone starts each challenge with the same tokens; most tokens at the end wins the challenge 👑, and the most net winnings across the season wins the season 🏆.
-        </p>
+
       </div>
 
       <section className="card grid gap-3 p-4">
         <div>
-          <h2 className="font-bold">Season {season.number}</h2>
+          <h2 className="font-bold">{season.periods === 1 ? "The challenge" : `Season ${season.number}`}</h2>
           <p className="text-sm text-muted">
-            {state.status === "upcoming" && <>Starts <LocalTime t={state.seasonStartsAt} />. You can change anything until then.</>}
+            {state.status === "upcoming" && <>Starts {dayLabel(season.start_key)}. You can change anything until then.</>}
             {state.status === "active" && (
               <>
-                On {periodName(season, state.index)} of {season.periods} ({periodRange(season, state.index)}). Ends{" "}
-                <LocalTime t={state.seasonEndsAt} />. While a season is running you can change its length, when betting opens, and the tokens handed out for later challenges; the current challenge keeps what it started with.
+                Live now: {periodName(season, state.index)} of {season.periods} ({periodRange(season, state.index)}).
               </>
             )}
-            {state.status === "over" && <>Finished <LocalTime t={state.seasonEndsAt} />.</>}
-          </p>
-          <p className="text-sm text-muted">
-            {season.periods} challenges × {durationText(season.period_days)} · {tokensSummary(season)} · started {shortDate(season.start_key)}
+            {state.status === "over" && <>Finished {dayLabel(addDays(seasonEndKey(season), -1))}.</>}
           </p>
         </div>
         <ActionForm action={updateRivalrySettings} className="grid gap-3">
@@ -103,15 +95,9 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               bankroll={season.bankroll}
               refill={nextTokens === season.bankroll ? null : nextTokens}
               betLead={season.bet_lead_days}
-              minPeriods={state.index + 1}
               maxPeriods={SEASON_LIMITS.maxPeriods}
-              lockedExceptLength
+              running={{ index: state.index }}
             />
-          )}
-          {state.status === "active" && (
-            <p className="text-xs text-muted">
-              Set challenges to {state.index + 1} to end the season when {periodName(season, state.index)} ends.
-            </p>
           )}
           <SubmitButton pendingText="Saving…">Save</SubmitButton>
         </ActionForm>
@@ -119,7 +105,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
 
       {state.status === "over" && (
         <section className="card grid gap-3 p-4">
-          <h2 className="font-bold">Start Season {season.number + 1}</h2>
+          <h2 className="font-bold">Start the next one</h2>
           <ActionForm action={startNextSeason} className="grid gap-3">
             <input type="hidden" name="league_id" value={league.id} />
             <SeasonFields
@@ -133,7 +119,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               betLead={season.bet_lead_days}
               maxPeriods={SEASON_LIMITS.maxPeriods}
             />
-            <SubmitButton pendingText="Starting…">Start Season {season.number + 1}</SubmitButton>
+            <SubmitButton pendingText="Starting…">Start it</SubmitButton>
           </ActionForm>
         </section>
       )}

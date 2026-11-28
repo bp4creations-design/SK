@@ -60,15 +60,7 @@ export type Season = {
   bet_lead_days: number | null;
 };
 
-export const BET_LEAD_OPTIONS: { value: string; label: string }[] = [
-  { value: "", label: "Automatic: any time for 1-day challenges, otherwise when each challenge starts" },
-  { value: "0", label: "When each challenge starts" },
-  { value: "1", label: "1 day before each challenge" },
-  { value: "2", label: "2 days before each challenge" },
-  { value: "3", label: "3 days before each challenge" },
-  { value: "7", label: "1 week before each challenge" },
-  { value: "-1", label: "Any time once the season is set up" },
-];
+export { BET_LEAD_OPTIONS } from "./season-options";
 
 /** The setting with "automatic" resolved: -1 (any time) or a number of days. */
 export function betLeadDays(s: Pick<Season, "bet_lead_days" | "period_days">) {
