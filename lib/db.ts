@@ -191,6 +191,11 @@ async function connect(): Promise<Conn> {
     const sql = postgres(url, { prepare: false, max: 5, idle_timeout: 20, onnotice: () => {} });
     conn = wrapPostgres(sql);
   } else {
+    if (process.env.VERCEL) {
+      throw new Error(
+        "DATABASE_URL is not set. Add your Supabase Transaction pooler connection string in Vercel → Settings → Environment Variables, then redeploy.",
+      );
+    }
     const { PGlite } = await import("@electric-sql/pglite");
     const { mkdirSync } = await import("node:fs");
     mkdirSync(DATA_DIR, { recursive: true });
