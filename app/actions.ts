@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { endSession, hashPassword, requireUser, startSession, verifyPassword } from "@/lib/auth";
 import { all, one, run, tx } from "@/lib/db";
 import {
+  challengeTokens,
   credit,
   currentSeason,
   debit,
@@ -459,7 +460,18 @@ function inviteCode() {
   return Array.from(crypto.randomBytes(6), (b) => alphabet[b % alphabet.length]).join("");
 }
 
-type SeasonForm = { startKey: string; periodDays: number; periods: number; bankroll: number };
+type SeasonForm = { startKey: string; periodDays: number; periods: number; bankroll: number; refill: number | null };
+
+/** Tokens for each new challenge after the first. Blank = same as the starting tokens (null). */
+function parseRefill(fd: FormData): number | null | { error: string } {
+  if (!str(fd, "refill")) return null;
+  const refill = int(fd, "refill");
+  const L = SEASON_LIMITS;
+  if (!(refill >= L.minBankroll && refill <= L.maxBankroll)) {
+    return { error: `Tokens for each new challenge must be between ${L.minBankroll} and ${L.maxBankroll.toLocaleString()}, or blank to match the starting tokens.` };
+  }
+  return refill;
+}
 
 /**
  * Reads season settings from a form. Start dates can't be in the past, before
@@ -483,20 +495,25 @@ function parseSeasonForm(fd: FormData, earliest?: string): SeasonForm | { error:
   if (!(bankroll >= L.minBankroll && bankroll <= L.maxBankroll)) {
     return { error: `Starting tokens must be between ${L.minBankroll} and ${L.maxBankroll.toLocaleString()}.` };
   }
-  return { startKey, periodDays, periods, bankroll };
+  const refill = parseRefill(fd);
+  if (typeof refill === "object" && refill !== null) return refill;
+  return { startKey, periodDays, periods, bankroll, refill: refill === bankroll ? null : refill };
 }
 
 async function insertSeason(leagueId: number, number: number, f: SeasonForm) {
   await run(
-    `INSERT INTO seasons (league_id, number, start_key, period_days, periods, bankroll, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    leagueId, number, f.startKey, f.periodDays, f.periods, f.bankroll, Date.now(),
+    `INSERT INTO seasons (league_id, number, start_key, period_days, periods, bankroll, refill, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    leagueId, number, f.startKey, f.periodDays, f.periods, f.bankroll, f.refill, Date.now(),
   );
   await run("UPDATE leagues SET weekly_bankroll = ? WHERE id = ?", f.bankroll, leagueId);
 }
 
 function describeSeason(f: SeasonForm) {
-  return `${f.periods} × ${lengthAdj(f.periodDays)} challenges starting ${shortDate(f.startKey)}, ${f.bankroll.toLocaleString()} tokens each`;
+  const tokens = f.refill === null
+    ? `${f.bankroll.toLocaleString()} tokens each`
+    : `${f.bankroll.toLocaleString()} tokens to start, then ${f.refill.toLocaleString()} each new challenge`;
+  return `${f.periods} × ${lengthAdj(f.periodDays)} challenges starting ${shortDate(f.startKey)}, ${tokens}`;
 }
 
 /** Loads a rivalry the current user owns. */
@@ -510,8 +527,8 @@ async function ownedLeague(fd: FormData): Promise<{ league: League; userId: numb
 
 /**
  * Owner edits. Before a season starts, everything about it can change. Once it's
- * running, only its length can (never shorter than the challenge in progress),
- * so nobody's tokens or standings change under them.
+ * running, only its length (never shorter than the challenge in progress) and the
+ * tokens handed out for later challenges can, so nobody's tokens change mid-challenge.
  */
 export async function updateRivalrySettings(_: FormState, fd: FormData): Promise<FormState> {
   try {
@@ -530,11 +547,12 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
       const f = parseSeasonForm(fd, prev ? seasonEndKey(prev) : undefined);
       if ("error" in f) return f;
       const same = f.startKey === season.start_key && f.periodDays === season.period_days &&
-        f.periods === season.periods && f.bankroll === season.bankroll;
+        f.periods === season.periods && f.bankroll === season.bankroll && f.refill === season.refill;
       if (!same) {
         await run(
-          "UPDATE seasons SET start_key = ?, period_days = ?, periods = ?, bankroll = ? WHERE id = ?",
-          f.startKey, f.periodDays, f.periods, f.bankroll, season.id,
+          `UPDATE seasons SET start_key = ?, period_days = ?, periods = ?, bankroll = ?, refill = ?,
+             refill_next = NULL, refill_next_from = NULL WHERE id = ?`,
+          f.startKey, f.periodDays, f.periods, f.bankroll, f.refill, season.id,
         );
         await run("UPDATE leagues SET weekly_bankroll = ? WHERE id = ?", f.bankroll, league.id);
         changed = `updated Season ${season.number}: ${describeSeason(f)}`;
@@ -547,12 +565,27 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
           error: `This season is on ${periodName(season, state.index)}, so it can be ${min} to ${SEASON_LIMITS.maxPeriods} challenges long.`,
         };
       }
+      const refill = parseRefill(fd);
+      if (typeof refill === "object" && refill !== null) return refill;
+      const changes: string[] = [];
       if (periods !== season.periods) {
         await run("UPDATE seasons SET periods = ? WHERE id = ?", periods, season.id);
-        changed = periods === min
+        changes.push(periods === min
           ? `set Season ${season.number} to end after ${periodName(season, state.index)} (the current challenge)`
-          : `changed Season ${season.number} to ${periods} challenges`;
+          : `changed Season ${season.number} to ${periods} challenges`);
       }
+      // A new amount starts with the next challenge; the current one keeps what it started with.
+      const next = refill ?? season.bankroll;
+      if (next !== challengeTokens(season, state.index + 1)) {
+        await run(
+          "UPDATE seasons SET refill = ?, refill_next = ?, refill_next_from = ? WHERE id = ?",
+          state.index >= 1 ? challengeTokens(season, state.index) : next, next, state.index + 1, season.id,
+        );
+        if (periods > min) {
+          changes.push(`set new challenges to start with ${next.toLocaleString()} tokens, from ${periodName(season, state.index + 1)} on`);
+        }
+      }
+      changed = changes.join(" and ") || null;
     }
 
     if (name !== league.name) {
@@ -688,7 +721,7 @@ async function loadBetContext(fd: FormData) {
   if (!outcomes || idx < 0) throw new UserError("That line isn't available anymore.");
   const stake = int(fd, "stake");
   if (!(stake >= 1)) throw new UserError("Enter a whole number of tokens.");
-  return { user, league, game, market, outcomes, idx, outcome: outcomes[idx], stake, week, bankroll: season.bankroll };
+  return { user, league, game, market, outcomes, idx, outcome: outcomes[idx], stake, week, bankroll: challengeTokens(season, state.index) };
 }
 
 function userMessage(e: unknown): FormState {
@@ -832,13 +865,13 @@ export async function respondChallenge(fd: FormData) {
         if (live.key !== c.week) return;
         // Both stakes come out together, only now that the bet is on.
         if (!c.escrowed) {
-          await ensureWallet(league.id, c.challenger_id, c.week, live.season.bankroll);
+          await ensureWallet(league.id, c.challenger_id, c.week, challengeTokens(live.season, live.state.index));
           if (!(await debit(league.id, c.challenger_id, c.week, c.challenger_stake))) {
             challengerShort = true;
             throw new UserError("Challenger no longer has enough tokens.");
           }
         }
-        await ensureWallet(league.id, user.id, c.week, live.season.bankroll);
+        await ensureWallet(league.id, user.id, c.week, challengeTokens(live.season, live.state.index));
         if (!(await debit(league.id, user.id, c.week, c.opponent_stake))) {
           throw new UserError("You don't have enough tokens for this one.");
         }

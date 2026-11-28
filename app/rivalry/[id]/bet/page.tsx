@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { ensureWallet, getLeague, isMember, liveChallenge, members, periodName } from "@/lib/leagues";
+import { challengeTokens, ensureWallet, getLeague, isMember, liveChallenge, members, periodName } from "@/lib/leagues";
 import { isMock, oddsStatus, syncGames, upcomingGames } from "@/lib/odds";
 import { requestNow } from "@/lib/week";
 import { LocalTime } from "@/components/ui";
@@ -39,7 +39,7 @@ export default async function BetPage({ params }: PageProps<"/rivalry/[id]/bet">
     away: g.away,
     markets: g.markets,
   }));
-  const balance = await ensureWallet(league.id, user.id, key, season.bankroll);
+  const balance = await ensureWallet(league.id, user.id, key, challengeTokens(season, state.index));
   const others = (await members(league.id)).filter((m) => m.id !== user.id);
   const mock = isMock();
   const status = await oddsStatus();

@@ -201,6 +201,11 @@ CREATE TABLE IF NOT EXISTS seasons (
   created_at DOUBLE PRECISION NOT NULL,
   UNIQUE (league_id, number)
 );
+-- refill: tokens everyone gets at the start of challenges 2+ (NULL = same as bankroll, the Challenge 1 amount).
+-- A mid-season change waits for the next challenge: refill_next applies from challenge index refill_next_from on.
+ALTER TABLE seasons ADD COLUMN IF NOT EXISTS refill INTEGER;
+ALTER TABLE seasons ADD COLUMN IF NOT EXISTS refill_next INTEGER;
+ALTER TABLE seasons ADD COLUMN IF NOT EXISTS refill_next_from INTEGER;
 -- Tokens a wallet started its challenge with, so +/- stays right if the bankroll changes later.
 ALTER TABLE wallets ADD COLUMN IF NOT EXISTS start_balance INTEGER;
 UPDATE wallets w SET start_balance = l.weekly_bankroll FROM leagues l WHERE l.id = w.league_id AND w.start_balance IS NULL;

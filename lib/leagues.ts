@@ -49,8 +49,21 @@ export type Season = {
   start_key: string;
   period_days: number;
   periods: number;
+  /** Tokens everyone starts Challenge 1 with. */
   bankroll: number;
+  /** Tokens handed out at the start of each later challenge; null = same as bankroll. */
+  refill: number | null;
+  /** A mid-season change to refill, waiting for challenge index refill_next_from. */
+  refill_next: number | null;
+  refill_next_from: number | null;
 };
+
+/** Tokens everyone starts challenge i (0-based) with. */
+export function challengeTokens(s: Season, i: number) {
+  if (i <= 0) return s.bankroll;
+  if (s.refill_next !== null && s.refill_next_from !== null && i >= s.refill_next_from) return s.refill_next;
+  return s.refill ?? s.bankroll;
+}
 
 export const SEASON_LIMITS = {
   periodDays: [1, 2, 3, 4, 5, 7, 10, 14, 21, 28],
@@ -332,4 +345,19 @@ export function lengthAdj(days: number) {
 export function durationText(days: number) {
   const [n, unit] = days % 7 === 0 ? [days / 7, "week"] : [days, "day"];
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * "1,000 tokens per 3-day challenge", or "1,000 tokens to start, then 500 each new
+ * challenge", plus any change waiting for a later challenge.
+ */
+export function tokensSummary(s: Season) {
+  const later = s.refill ?? s.bankroll;
+  let text = later === s.bankroll
+    ? `${s.bankroll.toLocaleString()} tokens per ${lengthAdj(s.period_days)} challenge`
+    : `${s.bankroll.toLocaleString()} tokens to start, then ${later.toLocaleString()} each new ${lengthAdj(s.period_days)} challenge`;
+  if (s.refill_next !== null && s.refill_next_from !== null && s.refill_next_from < s.periods && s.refill_next !== later) {
+    text += ` (${s.refill_next.toLocaleString()} from ${periodName(s, s.refill_next_from)} on)`;
+  }
+  return text;
 }

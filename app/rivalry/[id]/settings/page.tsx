@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import {
+  challengeTokens,
   getLeague,
   isMember,
   durationText,
@@ -10,6 +11,7 @@ import {
   periodRange,
   SEASON_LIMITS,
   seasonEndKey,
+  tokensSummary,
 } from "@/lib/leagues";
 import { one } from "@/lib/db";
 import { addDays, dayKey, requestNow, shortDate } from "@/lib/week";
@@ -40,6 +42,9 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
   );
   const prevEnd = prev ? seasonEndKey(prev) : null;
   const minStart = prevEnd && prevEnd > today ? prevEnd : today;
+  // Tokens the next challenge hands out, and what the season ended on (carried into the next one).
+  const nextTokens = challengeTokens(season, state.index + 1);
+  const lastRefill = challengeTokens(season, Math.max(1, season.periods - 1));
   const nextStart = seasonEndKey(season) > today ? seasonEndKey(season) : today;
 
   return (
@@ -60,13 +65,13 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
             {state.status === "active" && (
               <>
                 On {periodName(season, state.index)} of {season.periods} ({periodRange(season, state.index)}). Ends{" "}
-                <LocalTime t={state.seasonEndsAt} />. While a season is running only its length can change, so nobody’s tokens move under them.
+                <LocalTime t={state.seasonEndsAt} />. While a season is running you can change its length and the tokens handed out for later challenges; the current challenge keeps what it started with.
               </>
             )}
             {state.status === "over" && <>Finished <LocalTime t={state.seasonEndsAt} />.</>}
           </p>
           <p className="text-sm text-muted">
-            {season.periods} challenges × {durationText(season.period_days)} · {season.bankroll.toLocaleString()} tokens per challenge · started {shortDate(season.start_key)}
+            {season.periods} challenges × {durationText(season.period_days)} · {tokensSummary(season)} · started {shortDate(season.start_key)}
           </p>
         </div>
         <ActionForm action={updateRivalrySettings} className="grid gap-3">
@@ -83,6 +88,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               periodDays={season.period_days}
               periods={season.periods}
               bankroll={season.bankroll}
+              refill={season.refill}
               maxPeriods={SEASON_LIMITS.maxPeriods}
             />
           )}
@@ -94,6 +100,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               periodDays={season.period_days}
               periods={season.periods}
               bankroll={season.bankroll}
+              refill={nextTokens === season.bankroll ? null : nextTokens}
               minPeriods={state.index + 1}
               maxPeriods={SEASON_LIMITS.maxPeriods}
               lockedExceptLength
@@ -120,6 +127,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               periodDays={season.period_days}
               periods={season.periods}
               bankroll={season.bankroll}
+              refill={lastRefill === season.bankroll ? null : lastRefill}
               maxPeriods={SEASON_LIMITS.maxPeriods}
             />
             <SubmitButton pendingText="Starting…">Start Season {season.number + 1}</SubmitButton>

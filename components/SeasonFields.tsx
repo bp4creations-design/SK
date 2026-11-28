@@ -20,6 +20,7 @@ export function SeasonFields({
   periodDays = 7,
   periods = 10,
   bankroll = 1000,
+  refill = null,
   maxPeriods,
   minPeriods = 1,
   lockedExceptLength = false,
@@ -30,9 +31,11 @@ export function SeasonFields({
   periodDays?: number;
   periods?: number;
   bankroll?: number;
+  /** Tokens for each new challenge after the first; null = same as bankroll. */
+  refill?: number | null;
   maxPeriods: number;
   minPeriods?: number;
-  /** A season in progress: only the number of challenges can change. */
+  /** A season in progress: only its length and the tokens for later challenges can change. */
   lockedExceptLength?: boolean;
 }) {
   const locked = lockedExceptLength;
@@ -57,8 +60,24 @@ export function SeasonFields({
         <span className="text-xs">Net winnings across all of them decide the season 🏆</span>
       </label>
       <label className="grid gap-1 text-sm text-muted">
-        Tokens each player starts every challenge with
+        Starting tokens (everyone, first challenge)
         <input name="bankroll" type="number" defaultValue={bankroll} min={100} max={1000000} step={100} required disabled={locked} />
+      </label>
+      <label className="grid gap-1 text-sm text-muted">
+        {locked ? "Tokens handed out from the next challenge on" : "Tokens handed out at the start of each new challenge"}
+        <input
+          name="refill"
+          type="number"
+          defaultValue={refill ?? ""}
+          placeholder={`Same as starting tokens (${bankroll.toLocaleString()})`}
+          min={100}
+          max={1000000}
+          step={100}
+        />
+        <span className="text-xs">
+          Balances reset to this each new challenge. Leave blank to match the starting tokens.
+          {locked && " The current challenge keeps what it started with."}
+        </span>
       </label>
     </div>
   );

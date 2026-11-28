@@ -4,13 +4,13 @@ import { headers } from "next/headers";
 import { requireUser } from "@/lib/auth";
 import { all } from "@/lib/db";
 import {
+  challengeTokens,
   challengeWinners,
   ensureWallet,
   finishedRange,
   getLeague,
   isMember,
   durationText,
-  lengthAdj,
   liveChallenge,
   pastChampions,
   periodKey,
@@ -18,6 +18,7 @@ import {
   periodRange,
   seasonLeaderboard,
   standings,
+  tokensSummary,
   type Season,
   type SeasonRow,
 } from "@/lib/leagues";
@@ -57,14 +58,14 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const { season, state, key } = await liveChallenge(league, now);
   // The challenge on screen: the live one, or the season's last one once it's over.
   const week = key ?? (state.status === "over" ? periodKey(season, season.periods - 1) : null);
-  const myBalance = key ? await ensureWallet(league.id, user.id, key, season.bankroll) : null;
-  const table = week ? await standings(league, week, season.bankroll) : [];
+  const indexOf = (k: string) => Math.floor(daysBetween(season.start_key, k) / season.period_days);
+  const myBalance = key ? await ensureWallet(league.id, user.id, key, challengeTokens(season, state.index)) : null;
+  const table = week ? await standings(league, week, challengeTokens(season, indexOf(week))) : [];
   const [doneFrom, doneTo] = finishedRange(season, state);
   const winners = await challengeWinners(league.id, doneFrom, doneTo);
   const seasonTable = await seasonLeaderboard(league, season, state);
   const champions = await pastChampions(league, now);
   const isOwner = league.owner_id === user.id;
-  const indexOf = (k: string) => Math.floor(daysBetween(season.start_key, k) / season.period_days);
   const anyPlayed = seasonTable.some((r) => r.played > 0);
 
   const bets = await all<BetRow>(
@@ -107,7 +108,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
             )}
           </p>
           <p className="text-sm text-muted">
-            {season.bankroll.toLocaleString()} tokens per {lengthAdj(season.period_days)} challenge · {season.periods} challenge{season.periods === 1 ? "" : "s"} this season
+            {tokensSummary(season)} · {season.periods} challenge{season.periods === 1 ? "" : "s"} this season
           </p>
           {subSlug && (
             <Link href={`/teams/${subSlug}`} className="mt-1 inline-block text-sm font-semibold text-brand hover:underline">
@@ -280,7 +281,7 @@ function SeasonBanner({ season, status, startsAt, champion, isOwner, leagueId }:
         <>
           <h2 className="font-bold">Season {season.number} starts <LocalTime t={startsAt} /></h2>
           <p className="text-sm text-muted">
-            {season.periods} challenge{season.periods === 1 ? "" : "s"}, each lasting {durationText(season.period_days)}. Everyone gets {season.bankroll.toLocaleString()} tokens at the start of each one.
+            {season.periods} challenge{season.periods === 1 ? "" : "s"}, each lasting {durationText(season.period_days)}. Tokens: {tokensSummary(season)}.
           </p>
         </>
       ) : (
