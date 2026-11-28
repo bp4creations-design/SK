@@ -63,3 +63,20 @@ select {
 .card {
   @apply rounded-2xl border border-line bg-card;
 }
+
+/* NXTPIXS blue-to-cyan, from the logo. */
+.text-brand-gradient {
+  background: linear-gradient(90deg, #2563eb 0%, #38bdf8 60%, #22d3ee 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.bg-brand-gradient {
+  background: linear-gradient(90deg, #2563eb 0%, #0ea5e9 100%);
+}
+/* Landing hero glow: radial gradients that fade out before every edge, so no hard box shows. */
+.landing-glow {
+  background:
+    radial-gradient(closest-side at 22% 38%, rgb(37 99 235 / 0.28), transparent),
+    radial-gradient(closest-side at 80% 45%, rgb(34 211 238 / 0.14), transparent);
+}

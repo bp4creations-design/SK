@@ -7,14 +7,28 @@ import { BottomNav, TopNav } from "@/components/NavLinks";
 import { Bell } from "@/components/Bell";
 import { Avatar } from "@/components/PostCard";
 import { unreadCount } from "@/lib/notify";
+import { LogoLockup } from "@/components/Logo";
 import "./globals.css";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
+const SITE = process.env.APP_URL
+  ?? (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "http://localhost:3000");
+const DESCRIPTION = "Post the picks that hit and beat your friends for the crown. Free-to-play sports rivalries on live lines. No real money.";
+
 export const metadata: Metadata = {
-  title: "NXTPIXS: post wins, rule your rivals",
-  description: "Share your sports betting wins, join teams, and play free-to-play Team Rivalry token leagues with friends.",
+  metadataBase: new URL(SITE),
+  title: "NXTPIXS: post your wins, beat your friends",
+  description: DESCRIPTION,
+  // The card people see when a NXTPIXS link is shared in a text or group chat.
+  openGraph: {
+    title: "NXTPIXS: Sports & Fantasy",
+    description: DESCRIPTION,
+    siteName: "NXTPIXS",
+    images: [{ url: "/brand/nxtpixs-share.jpg", width: 2000, height: 1125, alt: "NXTPIXS Sports & Fantasy" }],
+  },
+  twitter: { card: "summary_large_image", images: ["/brand/nxtpixs-share.jpg"] },
 };
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
@@ -24,8 +38,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col">
         <header className="sticky top-0 z-20 border-b border-line bg-background/85 backdrop-blur">
           <nav className="mx-auto flex h-14 max-w-5xl items-center gap-5 px-4">
-            <Link href="/" aria-label="NXTPIXS home" className="whitespace-nowrap text-lg font-black tracking-[0.12em]">
-              NXT<span className="text-brand">PIXS</span>
+            <Link href="/" aria-label="NXTPIXS home" className="whitespace-nowrap">
+              <LogoLockup size="sm" id="header" />
             </Link>
             {user && (
               <>
