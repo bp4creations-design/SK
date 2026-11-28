@@ -28,6 +28,11 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-geist-sans), system-ui, sans-serif;
+  /* A long link or word in a post wraps instead of widening the page. */
+  overflow-wrap: break-word;
+  /* Phones keep this text size when rotated, instead of enlarging it. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 /* Grid items default to min-width: auto, so one long line of text (even one set to
@@ -43,7 +48,8 @@ body {
 input:not([type="radio"]):not([type="checkbox"]),
 textarea,
 select {
-  @apply rounded-lg border border-line bg-card-2 px-3 py-2 text-sm outline-none focus:border-brand;
+  /* 16px on phones: iPhones zoom the whole page in when you tap a field with smaller text. */
+  @apply rounded-lg border border-line bg-card-2 px-3 py-2 text-base outline-none focus:border-brand sm:text-sm;
 }
 
 .btn {
