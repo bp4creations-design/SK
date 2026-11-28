@@ -5,6 +5,7 @@ import { logout } from "./actions";
 import { getUser } from "@/lib/auth";
 import { BottomNav, TopNav } from "@/components/NavLinks";
 import { Bell } from "@/components/Bell";
+import { Avatar } from "@/components/PostCard";
 import { unreadCount } from "@/lib/notify";
 import "./globals.css";
 
@@ -32,7 +33,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 <div className="ml-auto flex items-center gap-3">
                   <Bell initialCount={await unreadCount(user.id)} />
                   {/* On phones, Log out lives on your profile page. */}
-                  <span className="hidden text-sm text-muted md:inline">@{user.username}</span>
+                  <Link href={`/u/${user.username}`} className="hidden items-center gap-2 text-sm text-muted hover:text-foreground md:flex">
+                    <Avatar name={user.display_name} src={user.avatar} size="size-7" />
+                    @{user.username}
+                  </Link>
                   <form action={logout} className="hidden sm:block">
                     <button className="btn-ghost whitespace-nowrap">Log out</button>
                   </form>

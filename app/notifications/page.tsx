@@ -48,7 +48,7 @@ export default async function NotificationsPage() {
               <>
                 <div className="relative shrink-0">
                   {n.actor_name ? (
-                    <Avatar name={n.actor_name} />
+                    <Avatar name={n.actor_name} src={n.actor_avatar} />
                   ) : (
                     <div className="grid size-9 place-items-center rounded-full bg-card-2 text-lg">{icon}</div>
                   )}

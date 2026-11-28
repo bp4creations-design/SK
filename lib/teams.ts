@@ -212,8 +212,8 @@ export async function followInfo(userId: number, viewerId: number) {
 /** People a user follows, or people following them. */
 export function followList(userId: number, which: "followers" | "following") {
   const [match, show] = which === "followers" ? ["followee_id", "follower_id"] : ["follower_id", "followee_id"];
-  return all<{ username: string; display_name: string }>(
-    `SELECT u.username, u.display_name FROM follows f JOIN users u ON u.id = f.${show}
+  return all<{ username: string; display_name: string; avatar: string | null; bio: string | null }>(
+    `SELECT u.username, u.display_name, u.avatar, u.bio FROM follows f JOIN users u ON u.id = f.${show}
      WHERE f.${match} = ? ORDER BY f.created_at DESC LIMIT 200`,
     userId,
   );

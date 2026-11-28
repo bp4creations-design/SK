@@ -8,7 +8,7 @@ import { one, run } from "./db";
 const COOKIE = "bb_session";
 const SESSION_DAYS = 30;
 
-export type User = { id: number; username: string; display_name: string };
+export type User = { id: number; username: string; display_name: string; avatar: string | null };
 
 export function hashPassword(pw: string) {
   const salt = crypto.randomBytes(16);
@@ -49,7 +49,7 @@ export const getUser = cache(async (): Promise<User | null> => {
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token) return null;
   const u = await one<User>(
-    `SELECT u.id, u.username, u.display_name FROM sessions s
+    `SELECT u.id, u.username, u.display_name, u.avatar FROM sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token = ? AND s.expires_at > ?`,
     token,

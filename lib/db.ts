@@ -136,6 +136,11 @@ CREATE TABLE IF NOT EXISTS reposts (
   PRIMARY KEY (post_id, user_id)
 );
 ALTER TABLE post_likes ADD COLUMN IF NOT EXISTS created_at DOUBLE PRECISION;
+-- Profile: photo URL, short bio, favorite sports (comma-separated keys), favorite team.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS fav_sports TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS fav_team TEXT;
 CREATE TABLE IF NOT EXISTS teams (
   id SERIAL PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,

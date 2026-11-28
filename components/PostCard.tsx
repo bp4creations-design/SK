@@ -7,7 +7,12 @@ import { LocalTime } from "./ui";
 const fmt = (n: number, verified: boolean) =>
   verified ? `${n.toLocaleString()} 🪙` : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 
-export function Avatar({ name, size = "size-9" }: { name: string; size?: string }) {
+/** Profile photo, or the first letter of the name when there isn't one. */
+export function Avatar({ name, src, size = "size-9" }: { name: string; src?: string | null; size?: string }) {
+  if (src) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={src} alt="" className={`${size} shrink-0 rounded-full bg-card-2 object-cover`} />;
+  }
   return (
     <div className={`grid ${size} shrink-0 place-items-center rounded-full bg-card-2 text-sm font-bold uppercase`}>
       {name.slice(0, 1)}
@@ -45,7 +50,7 @@ export function PostCard({
       )}
       <div className="flex items-center gap-3 px-4 pt-4">
         <Link href={profile}>
-          <Avatar name={post.display_name} />
+          <Avatar name={post.display_name} src={post.avatar} />
         </Link>
         <div className="min-w-0 flex-1">
           <div className="font-semibold">

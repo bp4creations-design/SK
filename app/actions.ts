@@ -29,6 +29,7 @@ import {
 } from "@/lib/teams";
 import { notify, notifyRivalry, type NotificationType } from "@/lib/notify";
 import { saveImage } from "@/lib/uploads";
+import { BIO_MAX, FAV_TEAM_MAX, FAVORITE_SPORTS, MAX_FAVORITE_SPORTS } from "@/lib/sports";
 import { weekKey } from "@/lib/week";
 
 export type FormState = { error?: string; ok?: string } | undefined;
@@ -169,6 +170,44 @@ export async function toggleRepost(fd: FormData) {
     if (added.changes) await notifyPostAuthor(postId, user.id, "repost", "reposted your post");
   }
   revalidateFeeds();
+}
+
+// ------------------------------------------------------------------ profile
+
+export async function updateProfile(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const displayName = str(fd, "display_name");
+  const bio = str(fd, "bio").replace(/\s*\n\s*/g, " ");
+  const favTeam = str(fd, "fav_team");
+  const picked = fd.getAll("fav_sports").map(String);
+  const known = new Set<string>(FAVORITE_SPORTS.map((s) => s.key));
+  const sports = [...new Set(picked)].filter((k) => known.has(k));
+
+  if (!displayName) return { error: "Display name can’t be empty." };
+  if (displayName.length > 40) return { error: "Display name is too long (40 max)." };
+  if (bio.length > BIO_MAX) return { error: `Bio is too long (${BIO_MAX} characters max).` };
+  if (favTeam.length > FAV_TEAM_MAX) return { error: `Favorite team is too long (${FAV_TEAM_MAX} max).` };
+  if (sports.length > MAX_FAVORITE_SPORTS) return { error: `Pick up to ${MAX_FAVORITE_SPORTS} favorite sports.` };
+
+  // Photo: keep, replace with an upload, or remove.
+  let avatar: string | null | undefined;
+  if (str(fd, "remove_avatar") === "1") avatar = null;
+  try {
+    const uploaded = await saveImage(fd.get("avatar"));
+    if (uploaded) avatar = uploaded;
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+
+  await run(
+    `UPDATE users SET display_name = ?, bio = ?, fav_team = ?, fav_sports = ?,
+       avatar = CASE WHEN ? THEN ? ELSE avatar END
+     WHERE id = ?`,
+    displayName, bio || null, favTeam || null, sports.join(",") || null,
+    avatar !== undefined, avatar ?? null, user.id,
+  );
+  revalidateFeeds();
+  return { ok: "Profile saved." };
 }
 
 // ------------------------------------------------------------------ follows & teams

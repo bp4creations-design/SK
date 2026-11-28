@@ -5,6 +5,7 @@ import { one } from "@/lib/db";
 import { commentsFor, likedBy, postsBy, profileStats, repostsBy } from "@/lib/posts";
 import { followInfo, followList, teamsOf } from "@/lib/teams";
 import { requestNow } from "@/lib/week";
+import { parseFavSports } from "@/lib/sports";
 import { Avatar, PostCard } from "@/components/PostCard";
 import { TeamCard } from "@/components/TeamCard";
 import { SubmitButton } from "@/components/ui";
@@ -26,11 +27,16 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const valid: Tab[] = ["posts", "reposts", "likes", "teams", "followers", "following"];
   const tab: Tab = valid.includes(rawTab as Tab) ? (rawTab as Tab) : "posts";
 
-  const profile = await one<{ id: number; username: string; display_name: string; created_at: number }>(
-    "SELECT id, username, display_name, created_at FROM users WHERE username = ?",
+  const profile = await one<{
+    id: number; username: string; display_name: string; created_at: number;
+    avatar: string | null; bio: string | null; fav_sports: string | null; fav_team: string | null;
+  }>(
+    `SELECT id, username, display_name, created_at, avatar, bio, fav_sports, fav_team
+     FROM users WHERE username = ?`,
     decodeURIComponent(username).toLowerCase(),
   );
   if (!profile) notFound();
+  const favSports = parseFavSports(profile.fav_sports);
 
   const isMe = profile.id === viewer.id;
   const base = `/u/${profile.username}`;
@@ -41,8 +47,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   return (
     <div className="mx-auto grid max-w-2xl gap-5">
       <section className="card p-5">
-        <div className="flex items-center gap-4">
-          <Avatar name={profile.display_name} size="size-16 text-2xl" />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+          <Avatar name={profile.display_name} src={profile.avatar} size="size-16 text-2xl sm:size-20 sm:text-3xl" />
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-2xl font-black tracking-tight">{profile.display_name}</h1>
             <p className="text-sm text-muted">
@@ -51,7 +57,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
                 <span className="ml-2 rounded bg-card-2 px-1.5 py-0.5 text-xs">Follows you</span>
               )}
             </p>
-            <p className="mt-1 text-sm">
+            <p className="mt-1 whitespace-nowrap text-sm">
               <Link href={`${base}?tab=following`} className="hover:underline">
                 <b>{follow.following.toLocaleString()}</b> <span className="text-muted">Following</span>
               </Link>{" · "}
@@ -62,11 +68,14 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
             </p>
           </div>
           {isMe ? (
-            <form action={logout} className="sm:hidden">
-              <button className="btn-ghost whitespace-nowrap">Log out</button>
-            </form>
+            <div className="flex basis-full items-center gap-3 sm:basis-auto">
+              <Link href="/settings/profile" className="btn-ghost flex-1 whitespace-nowrap sm:flex-none">✏️ Edit profile</Link>
+              <form action={logout} className="sm:hidden">
+                <button className="btn-ghost text-muted">Log out</button>
+              </form>
+            </div>
           ) : (
-            <form action={toggleFollow}>
+            <form action={toggleFollow} className="basis-full sm:basis-auto [&>button]:w-full sm:[&>button]:w-auto">
               <input type="hidden" name="user_id" value={profile.id} />
               <SubmitButton className={follow.viewer_follows ? "btn-ghost" : "btn"} pendingText="…">
                 {follow.viewer_follows ? "Following ✓" : "Follow"}
@@ -74,6 +83,40 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
             </form>
           )}
         </div>
+
+        {profile.bio ? (
+          <p className="mt-4 whitespace-pre-wrap break-words text-sm">{profile.bio}</p>
+        ) : (
+          isMe && (
+            <p className="mt-4 text-sm text-muted">
+              <Link href="/settings/profile" className="text-brand hover:underline">Add a bio</Link> so people know your style.
+            </p>
+          )
+        )}
+
+        {(favSports.length > 0 || profile.fav_team || isMe) && (
+          <div className="mt-4 grid gap-px overflow-hidden rounded-xl border border-line bg-line text-sm sm:grid-cols-[2fr_1fr]">
+            <div className="bg-card-2 px-3 py-2.5">
+              <div className="mb-1.5 text-[11px] uppercase tracking-wide text-muted">Favorite sports to bet</div>
+              {favSports.length ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {favSports.map((s) => (
+                    <span key={s.key} className="rounded-full bg-gold/15 px-2.5 py-0.5 font-semibold text-gold">
+                      {s.icon} {s.label}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-muted">Not picked yet</span>
+              )}
+            </div>
+            <div className="bg-card-2 px-3 py-2.5">
+              <div className="mb-1.5 text-[11px] uppercase tracking-wide text-muted">Favorite team</div>
+              <div className={profile.fav_team ? "font-semibold" : "text-muted"}>{profile.fav_team || "Not set"}</div>
+            </div>
+          </div>
+        )}
+
         <dl className="mt-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line text-center sm:grid-cols-4">
           <Stat label="Posts" value={stats.posts.toLocaleString()} />
           <Stat label="🔥 received" value={stats.fire_received.toLocaleString()} />
@@ -147,9 +190,12 @@ async function TabContent({
             {people.map((p) => (
               <li key={p.username}>
                 <Link href={`/u/${p.username}`} className="flex items-center gap-3 px-4 py-3 hover:bg-card-2">
-                  <Avatar name={p.display_name} />
-                  <span className="font-semibold">{p.display_name}</span>
-                  <span className="text-sm text-muted">@{p.username}</span>
+                  <Avatar name={p.display_name} src={p.avatar} />
+                  <span className="min-w-0 flex-1">
+                    <span className="font-semibold">{p.display_name}</span>{" "}
+                    <span className="text-sm text-muted">@{p.username}</span>
+                    {p.bio && <span className="block truncate text-xs text-muted">{p.bio}</span>}
+                  </span>
                 </Link>
               </li>
             ))}

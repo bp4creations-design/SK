@@ -27,6 +27,7 @@ export type Notification = {
   read_at: number | null;
   actor_username: string | null;
   actor_name: string | null;
+  actor_avatar: string | null;
 };
 
 /** Toggle-style events (follow, 🔥, repost) only notify once per actor and target. */
@@ -85,7 +86,7 @@ export async function unreadCount(userId: number) {
 export function listNotifications(userId: number, limit = 60) {
   return all<Notification>(
     `SELECT n.id, n.type, n.text, n.link, n.created_at, n.read_at,
-       u.username AS actor_username, u.display_name AS actor_name
+       u.username AS actor_username, u.display_name AS actor_name, u.avatar AS actor_avatar
      FROM notifications n LEFT JOIN users u ON u.id = n.actor_id
      WHERE n.user_id = ? ORDER BY n.created_at DESC LIMIT ${limit}`,
     userId,

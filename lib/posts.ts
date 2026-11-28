@@ -8,6 +8,7 @@ export type FeedPost = {
   user_id: number;
   username: string;
   display_name: string;
+  avatar: string | null;
   body: string;
   pick: string | null;
   odds: number | null;
@@ -47,7 +48,7 @@ type Param = string | number | null;
 async function loadItems(itemsSql: string, itemsParams: Param[], viewerId: number, limit = 50) {
   return all<FeedPost>(
     `SELECT item.kind || '-' || p.id || '-' || COALESCE(item.reposter_id, 0) AS item_key,
-       p.*, u.username, u.display_name,
+       p.*, u.username, u.display_name, u.avatar,
        ru.display_name AS reposter_name, ru.username AS reposter_username,
        t.slug AS team_slug, t.name AS team_name,
        (SELECT COUNT(*)::int FROM post_likes l WHERE l.post_id = p.id) AS likes,
