@@ -5,6 +5,7 @@ import { addDays, dayKey, requestNow } from "@/lib/week";
 import { SeasonFields } from "@/components/SeasonFields";
 import { createLeague, joinLeague } from "../actions";
 import { ActionForm, SubmitButton } from "@/components/ui";
+import { Explainer } from "@/components/Explainer";
 
 export default async function RivalryListPage() {
   const user = await requireUser();
@@ -15,9 +16,17 @@ export default async function RivalryListPage() {
       <section>
         <h1 className="mb-4 text-2xl font-bold">Your Team Rivalries</h1>
         {leagues.length === 0 && (
-          <p className="card p-6 text-muted">
-            You’re not in a Team Rivalry yet. Start one and send your friends the invite code, or join with a code someone sent you. You pick how long each challenge lasts and how many make a season. Everyone starts each challenge with the same tokens; most tokens at the end wins it.
-          </p>
+          <Explainer
+            title="What’s a Team Rivalry?"
+            intro="A fantasy-style league for you and your friends. Everyone bets real DraftKings lines with free tokens, and the best picker takes the crown. No real money, ever."
+            points={[
+              { icon: "🪙", title: "Same tokens for everyone", text: "Each challenge, every player starts with the same stack. Bet it however you like." },
+              { icon: "📅", title: "You set the schedule", text: "The creator picks how long a challenge lasts (a day to four weeks) and how many make a season." },
+              { icon: "👑", title: "Crowns and champions", text: "Most tokens when a challenge ends wins the crown. Most winnings across the season is champion." },
+              { icon: "🥊", title: "Call out a friend", text: "Go head-to-head on any game with the house edge removed. Winner takes the pot." },
+            ]}
+            next="Start a rivalry and send your friends the invite code, or join with a code someone sent you."
+          />
         )}
         <ul className="grid gap-3">
           {leagues.map((l) => (

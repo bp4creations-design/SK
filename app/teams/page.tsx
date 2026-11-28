@@ -3,6 +3,7 @@ import { discoverTeams, ensureLeagueTeams, teamsOf } from "@/lib/teams";
 import { createTeam } from "../actions";
 import { ActionForm, SubmitButton } from "@/components/ui";
 import { TeamCard } from "@/components/TeamCard";
+import { Explainer } from "@/components/Explainer";
 
 export default async function TeamsPage({ searchParams }: PageProps<"/teams">) {
   const user = await requireUser();
@@ -14,12 +15,23 @@ export default async function TeamsPage({ searchParams }: PageProps<"/teams">) {
   return (
     <div className="grid gap-6 md:grid-cols-[1fr_300px]">
       <div className="grid content-start gap-6">
+        {mine.length === 0 && (
+          <Explainer
+            title="What’s a team?"
+            intro="Teams are communities on NXTPIXS: one for your sport, your squad, or just your group chat. Join as many as you like."
+            points={[
+              { icon: "💬", title: "Post where it counts", text: "Share a win into a team so the people who care see it first, right in the team’s feed." },
+              { icon: "🌐", title: "Public or private", text: "Anyone can find and join public teams. Private teams are invite-link only." },
+              { icon: "🛡️", title: "Run your own", text: "Start a team and you’re the owner. Make mods and keep the posts on topic." },
+              { icon: "⚔️", title: "Built into rivalries", text: "Every Team Rivalry comes with its own private team for trash talk." },
+            ]}
+            next="Join one below, or start your own team to get going."
+          />
+        )}
         <section>
           <h1 className="mb-3 text-2xl font-bold">Your teams</h1>
           {mine.length === 0 ? (
-            <p className="card p-5 text-sm text-muted">
-              You haven’t joined any teams yet. Teams are communities for a sport, a team or your crew. Join a few below or start your own.
-            </p>
+            <p className="text-sm text-muted">You haven’t joined any teams yet.</p>
           ) : (
             <ul className="grid gap-2">
               {mine.map((t) => <TeamCard key={t.id} team={t} />)}
