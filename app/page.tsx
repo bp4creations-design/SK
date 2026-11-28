@@ -7,9 +7,9 @@ import { PostCard, type FeedPost, type FeedComment } from "@/components/PostCard
 
 export default async function FeedPage() {
   const user = await requireUser();
-  const posts = all<FeedPost>(
+  const posts = await all<FeedPost>(
     `SELECT p.*, u.username, u.display_name,
-       (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS likes,
+       (SELECT COUNT(*)::int FROM post_likes l WHERE l.post_id = p.id) AS likes,
        EXISTS (SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked
      FROM posts p JOIN users u ON u.id = p.user_id
      ORDER BY p.created_at DESC LIMIT 50`,
@@ -18,7 +18,7 @@ export default async function FeedPage() {
   const now = requestNow();
   const ids = posts.map((p) => p.id);
   const comments = ids.length
-    ? all<FeedComment>(
+    ? await all<FeedComment>(
         `SELECT c.*, u.display_name FROM comments c JOIN users u ON u.id = c.user_id
          WHERE c.post_id IN (${ids.map(() => "?").join(",")}) ORDER BY c.created_at`,
         ...ids,

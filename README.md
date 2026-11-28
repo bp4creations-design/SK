@@ -46,14 +46,30 @@ have bets riding on them. Limit the sports with `ODDS_SPORTS` if you're on the f
 - `lib/week.ts`: week boundaries (US Eastern)
 - `app/actions.ts`: every write (auth, posts, bets, challenges)
 - `components/OddsBoard.tsx`: betting board and bet slip
-- `data/`: SQLite database and uploaded screenshots (gitignored)
+- `lib/db.ts`: Postgres access and the schema (tables are created automatically on startup)
+- `data/`: local dev database and uploads (gitignored)
 
-Storage is SQLite via Node's built-in `node:sqlite` (Node 22.13+), so there are no native modules to install.
+The database is Postgres everywhere. With no `DATABASE_URL`, local dev uses PGlite, an embedded
+Postgres saved in `data/pglite`, so there's nothing to install. With `DATABASE_URL` set, it uses
+that server (Supabase).
 
-## Deploying
+## Deploying (Vercel + Supabase)
 
-SQLite and the uploads folder need a persistent disk. Hosts like Railway, Fly.io or Render
-with a volume work as-is. Serverless hosts (e.g. Vercel) need Postgres and object storage instead.
+1. **Supabase:** create a project. Then collect:
+   - **DATABASE_URL:** Connect → "Transaction pooler" connection string (port 6543), with your database password in it.
+   - **SUPABASE_URL** and **SUPABASE_SERVICE_ROLE_KEY:** Project Settings → API. The service role key is a secret.
+2. **Vercel:** import the GitHub repo and add these environment variables before deploying:
+   `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `CRON_SECRET` (any long random
+   string), and optionally `ODDS_API_KEY` and `ODDS_SPORTS`.
+3. Deploy. Tables and the `slips` storage bucket are created automatically on first use.
+
+Row Level Security is turned on for every table, so Supabase's public REST API can't read
+anything. The app connects as the database owner, which isn't affected.
+
+Odds refresh and bets settle whenever someone loads a page. `vercel.json` also schedules
+`/api/cron/sync` once a day, which is the most often Vercel's free plan allows. For more
+frequent settling, have Supabase Cron call that URL every 10 minutes with the header
+`Authorization: Bearer <CRON_SECRET>`.
 
 ## Before a public launch
 

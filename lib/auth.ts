@@ -1,5 +1,6 @@
 import "server-only";
 import crypto from "node:crypto";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { one, run } from "./db";
@@ -26,7 +27,7 @@ export function verifyPassword(pw: string, stored: string) {
 export async function startSession(userId: number) {
   const token = crypto.randomBytes(32).toString("base64url");
   const expires = Date.now() + SESSION_DAYS * 86400_000;
-  run("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)", token, userId, expires);
+  await run("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)", token, userId, expires);
   (await cookies()).set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
@@ -39,14 +40,15 @@ export async function startSession(userId: number) {
 export async function endSession() {
   const jar = await cookies();
   const token = jar.get(COOKIE)?.value;
-  if (token) run("DELETE FROM sessions WHERE token = ?", token);
+  if (token) await run("DELETE FROM sessions WHERE token = ?", token);
   jar.delete(COOKIE);
 }
 
-export async function getUser(): Promise<User | null> {
+/** The signed-in user, looked up once per request. */
+export const getUser = cache(async (): Promise<User | null> => {
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token) return null;
-  const u = one<User>(
+  const u = await one<User>(
     `SELECT u.id, u.username, u.display_name FROM sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token = ? AND s.expires_at > ?`,
@@ -54,7 +56,7 @@ export async function getUser(): Promise<User | null> {
     Date.now(),
   );
   return u ?? null;
-}
+});
 
 export async function requireUser(): Promise<User> {
   const u = await getUser();

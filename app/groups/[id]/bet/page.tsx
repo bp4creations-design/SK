@@ -8,11 +8,11 @@ import { OddsBoard } from "@/components/OddsBoard";
 
 export default async function BetPage({ params }: PageProps<"/groups/[id]/bet">) {
   const user = await requireUser();
-  const league = getLeague(Number((await params).id));
-  if (!league || !isMember(league.id, user.id)) notFound();
+  const league = await getLeague(Number((await params).id));
+  if (!league || !(await isMember(league.id, user.id))) notFound();
   await syncGames();
 
-  const games = upcomingGames().map((g) => ({
+  const games = (await upcomingGames()).map((g) => ({
     id: g.id,
     sport: g.sport_title,
     commence_time: g.commence_time,
@@ -20,10 +20,10 @@ export default async function BetPage({ params }: PageProps<"/groups/[id]/bet">)
     away: g.away,
     markets: g.markets,
   }));
-  const balance = ensureWallet(league, user.id);
-  const others = members(league.id).filter((m) => m.id !== user.id);
+  const balance = await ensureWallet(league, user.id);
+  const others = (await members(league.id)).filter((m) => m.id !== user.id);
   const mock = isMock();
-  const remaining = getMeta("odds_requests_remaining");
+  const remaining = await getMeta("odds_requests_remaining");
 
   return (
     <div className="grid gap-4">

@@ -27,24 +27,25 @@ type ChallengeRow = {
 
 export default async function GroupPage({ params }: PageProps<"/groups/[id]">) {
   const user = await requireUser();
-  const league = getLeague(Number((await params).id));
-  if (!league || !isMember(league.id, user.id)) notFound();
+  const league = await getLeague(Number((await params).id));
+  if (!league || !(await isMember(league.id, user.id))) notFound();
   await syncGames();
 
   const now = requestNow();
   const week = weekKey(now);
-  const myBalance = ensureWallet(league, user.id, week);
-  const table = standings(league, week);
-  const winners = pastWinners(league).slice(0, 8);
-  const crowns = seasonWins(league);
+  const myBalance = await ensureWallet(league, user.id, week);
+  const allWinners = await pastWinners(league);
+  const winners = allWinners.slice(0, 8);
+  const crowns = seasonWins(allWinners);
+  const table = await standings(league, week);
 
-  const bets = all<BetRow>(
+  const bets = await all<BetRow>(
     `SELECT b.*, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score
      FROM bets b JOIN users u ON u.id = b.user_id JOIN games g ON g.id = b.game_id
      WHERE b.league_id = ? AND b.week = ? ORDER BY b.created_at DESC LIMIT 100`,
     league.id, week,
   );
-  const challenges = all<ChallengeRow>(
+  const challenges = await all<ChallengeRow>(
     `SELECT c.*, uc.display_name AS challenger, uo.display_name AS opponent,
             g.home, g.away, g.commence_time, g.home_score, g.away_score
      FROM challenges c JOIN users uc ON uc.id = c.challenger_id

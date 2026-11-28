@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { endSession, hashPassword, requireUser, startSession, verifyPassword } from "@/lib/auth";
 import { one, run, tx } from "@/lib/db";
-import { debit, ensureWallet, getLeague, isMember } from "@/lib/leagues";
+import { credit, debit, ensureWallet, getLeague, isMember } from "@/lib/leagues";
 import { getGame, mockFinishNow, syncGames } from "@/lib/odds";
 import {
   bookPayout,
@@ -23,8 +23,11 @@ export type FormState = { error?: string; ok?: string } | undefined;
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? "").trim();
 const int = (fd: FormData, k: string) => {
   const v = str(fd, k);
-  return /^[-+]?\d+$/.test(v) ? Number(v) : NaN;
+  return /^[-+]?\d+$/.test(v) && Math.abs(Number(v)) <= 2_000_000_000 ? Number(v) : NaN;
 };
+
+/** Thrown inside a transaction to roll it back with a message for the user. */
+class UserError extends Error {}
 
 // ------------------------------------------------------------------ auth
 
@@ -37,21 +40,20 @@ export async function signup(_: FormState, fd: FormData): Promise<FormState> {
   }
   if (displayName.length > 40) return { error: "Display name is too long." };
   if (password.length < 8) return { error: "Password must be at least 8 characters." };
-  if (one("SELECT 1 FROM users WHERE username = ?", username)) {
-    return { error: "That username is taken." };
-  }
-  const { id } = run(
-    "INSERT INTO users (username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?)",
+  const created = await one<{ id: number }>(
+    `INSERT INTO users (username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (username) DO NOTHING RETURNING id`,
     username, displayName, hashPassword(password), Date.now(),
   );
-  await startSession(id);
+  if (!created) return { error: "That username is taken." };
+  await startSession(created.id);
   redirect(safeNext(str(fd, "next")));
 }
 
 export async function login(_: FormState, fd: FormData): Promise<FormState> {
   const username = str(fd, "username").toLowerCase();
   const password = String(fd.get("password") ?? "");
-  const u = one<{ id: number; password_hash: string }>(
+  const u = await one<{ id: number; password_hash: string }>(
     "SELECT id, password_hash FROM users WHERE username = ?",
     username,
   );
@@ -80,7 +82,7 @@ export async function createPost(_: FormState, fd: FormData): Promise<FormState>
   if (body.length > 1000) return { error: "Keep it under 1000 characters." };
   const pick = str(fd, "pick").slice(0, 120) || null;
   const odds = str(fd, "odds") ? int(fd, "odds") : null;
-  if (odds !== null && (Number.isNaN(odds) || Math.abs(odds) < 100)) {
+  if (odds !== null && (Number.isNaN(odds) || Math.abs(odds) < 100 || Math.abs(odds) > 1_000_000)) {
     return { error: "Odds should look like -110 or +250." };
   }
   const num = (k: string) => {
@@ -89,16 +91,15 @@ export async function createPost(_: FormState, fd: FormData): Promise<FormState>
   };
   const stake = num("stake");
   const payout = num("payout");
-  if ((stake !== null && !(stake >= 0)) || (payout !== null && !(payout >= 0))) {
-    return { error: "Stake and payout must be numbers." };
-  }
+  const ok = (n: number | null) => n === null || (Number.isFinite(n) && n >= 0 && n < 1e12);
+  if (!ok(stake) || !ok(payout)) return { error: "Stake and payout must be numbers." };
   let image: string | null;
   try {
     image = await saveImage(fd.get("image"));
   } catch (e) {
     return { error: (e as Error).message };
   }
-  run(
+  await run(
     `INSERT INTO posts (user_id, body, pick, odds, stake, payout, image, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     user.id, body, pick, odds, stake, payout, image, Date.now(),
@@ -110,9 +111,14 @@ export async function createPost(_: FormState, fd: FormData): Promise<FormState>
 export async function toggleLike(fd: FormData) {
   const user = await requireUser();
   const postId = int(fd, "post_id");
-  const removed = run("DELETE FROM post_likes WHERE post_id = ? AND user_id = ?", postId, user.id);
-  if (!removed.changes && one("SELECT 1 FROM posts WHERE id = ?", postId)) {
-    run("INSERT INTO post_likes (post_id, user_id) VALUES (?, ?)", postId, user.id);
+  if (Number.isNaN(postId)) return;
+  const removed = await run("DELETE FROM post_likes WHERE post_id = ? AND user_id = ?", postId, user.id);
+  if (!removed.changes) {
+    await run(
+      `INSERT INTO post_likes (post_id, user_id) SELECT id, ? FROM posts WHERE id = ?
+       ON CONFLICT DO NOTHING`,
+      user.id, postId,
+    );
   }
   revalidatePath("/");
 }
@@ -121,21 +127,29 @@ export async function addComment(fd: FormData) {
   const user = await requireUser();
   const postId = int(fd, "post_id");
   const body = str(fd, "body").slice(0, 500);
-  if (!body || !one("SELECT 1 FROM posts WHERE id = ?", postId)) return;
-  run(
-    "INSERT INTO comments (post_id, user_id, body, created_at) VALUES (?, ?, ?, ?)",
-    postId, user.id, body, Date.now(),
+  if (!body || Number.isNaN(postId)) return;
+  await run(
+    "INSERT INTO comments (post_id, user_id, body, created_at) SELECT id, ?, ?, ? FROM posts WHERE id = ?",
+    user.id, body, Date.now(), postId,
   );
   revalidatePath("/");
 }
 
 export async function deletePost(fd: FormData) {
   const user = await requireUser();
-  run("DELETE FROM posts WHERE id = ? AND user_id = ?", int(fd, "post_id"), user.id);
+  const postId = int(fd, "post_id");
+  if (Number.isNaN(postId)) return;
+  await run("DELETE FROM posts WHERE id = ? AND user_id = ?", postId, user.id);
   revalidatePath("/");
 }
 
 // ------------------------------------------------------------------ groups
+
+function inviteCode() {
+  // No 0/O/1/I so codes are easy to read out loud.
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from(crypto.randomBytes(6), (b) => alphabet[b % alphabet.length]).join("");
+}
 
 export async function createLeague(_: FormState, fd: FormData): Promise<FormState> {
   const user = await requireUser();
@@ -145,17 +159,20 @@ export async function createLeague(_: FormState, fd: FormData): Promise<FormStat
   if (!(bankroll >= 100 && bankroll <= 1_000_000)) {
     return { error: "Weekly tokens must be between 100 and 1,000,000." };
   }
-  let code = "";
-  do {
-    code = crypto.randomBytes(4).toString("base64url").replace(/[-_]/g, "").slice(0, 6).toUpperCase();
-  } while (code.length < 6 || one("SELECT 1 FROM leagues WHERE invite_code = ?", code));
-  const id = tx(() => {
-    const { id } = run(
-      "INSERT INTO leagues (name, invite_code, owner_id, weekly_bankroll, created_at) VALUES (?, ?, ?, ?, ?)",
-      name, code, user.id, bankroll, Date.now(),
+  const id = await tx(async () => {
+    let league: { id: number } | undefined;
+    while (!league) {
+      league = await one<{ id: number }>(
+        `INSERT INTO leagues (name, invite_code, owner_id, weekly_bankroll, created_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (invite_code) DO NOTHING RETURNING id`,
+        name, inviteCode(), user.id, bankroll, Date.now(),
+      );
+    }
+    await run(
+      "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?)",
+      league.id, user.id, Date.now(),
     );
-    run("INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?)", id, user.id, Date.now());
-    return id;
+    return league.id;
   });
   redirect(`/groups/${id}`);
 }
@@ -163,10 +180,10 @@ export async function createLeague(_: FormState, fd: FormData): Promise<FormStat
 export async function joinLeague(_: FormState, fd: FormData): Promise<FormState> {
   const user = await requireUser();
   const code = str(fd, "code").toUpperCase();
-  const league = one<{ id: number }>("SELECT id FROM leagues WHERE invite_code = ?", code);
+  const league = await one<{ id: number }>("SELECT id FROM leagues WHERE invite_code = ?", code);
   if (!league) return { error: "No group with that invite code." };
-  run(
-    "INSERT OR IGNORE INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?)",
+  await run(
+    "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
     league.id, user.id, Date.now(),
   );
   redirect(`/groups/${league.id}`);
@@ -177,31 +194,37 @@ export async function joinLeague(_: FormState, fd: FormData): Promise<FormState>
 async function loadBetContext(fd: FormData) {
   const user = await requireUser();
   await syncGames();
-  const league = getLeague(int(fd, "league_id"));
-  if (!league || !isMember(league.id, user.id)) throw new Error("You're not in this group.");
-  const game = getGame(str(fd, "game_id"));
-  if (!game) throw new Error("Game not found.");
+  const league = await getLeague(int(fd, "league_id"));
+  if (!league || !(await isMember(league.id, user.id))) throw new UserError("You're not in this group.");
+  const game = await getGame(str(fd, "game_id"));
+  if (!game) throw new UserError("Game not found.");
   if (game.commence_time <= Date.now() || game.completed) {
-    throw new Error("That game has started. Betting is closed.");
+    throw new UserError("That game has started. Betting is closed.");
   }
   const market = str(fd, "market") as MarketKey;
   const outcomes = game.markets[market];
   const selection = str(fd, "selection");
   const idx = outcomes?.findIndex((o) => o.name === selection) ?? -1;
-  if (!outcomes || idx < 0) throw new Error("That line isn't available anymore.");
+  if (!outcomes || idx < 0) throw new UserError("That line isn't available anymore.");
   const stake = int(fd, "stake");
-  if (!(stake >= 1)) throw new Error("Enter a whole number of tokens.");
+  if (!(stake >= 1)) throw new UserError("Enter a whole number of tokens.");
   return { user, league, game, market, outcomes, idx, outcome: outcomes[idx], stake };
+}
+
+function userMessage(e: unknown): FormState {
+  if (e instanceof UserError) return { error: e.message };
+  console.error(e);
+  return { error: "Something went wrong. Try again." };
 }
 
 export async function placeBet(_: FormState, fd: FormData): Promise<FormState> {
   try {
     const { user, league, game, market, outcome, stake } = await loadBetContext(fd);
     const week = weekKey();
-    tx(() => {
-      ensureWallet(league, user.id, week);
-      if (!debit(league.id, user.id, week, stake)) throw new Error("Not enough tokens this week.");
-      run(
+    await tx(async () => {
+      await ensureWallet(league, user.id, week);
+      if (!(await debit(league.id, user.id, week, stake))) throw new UserError("Not enough tokens this week.");
+      await run(
         `INSERT INTO bets (league_id, user_id, week, game_id, market, selection, point, price, stake, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         league.id, user.id, week, game.id, market, outcome.name, outcome.point ?? null,
@@ -213,27 +236,29 @@ export async function placeBet(_: FormState, fd: FormData): Promise<FormState> {
       ok: `Locked in ${describePick(market, outcome.name, outcome.point)} for ${stake} tokens. Pays ${bookPayout(stake, outcome.price)} if it hits.`,
     };
   } catch (e) {
-    return { error: (e as Error).message };
+    return userMessage(e);
   }
 }
 
 export async function createChallenge(_: FormState, fd: FormData): Promise<FormState> {
   try {
     const { user, league, game, market, outcomes, idx, outcome, stake } = await loadBetContext(fd);
-    if (outcomes.length !== 2) throw new Error("Head-to-head needs a two-sided line.");
+    if (outcomes.length !== 2) throw new UserError("Head-to-head needs a two-sided line.");
     const opponentRaw = str(fd, "opponent_id");
     const opponentId = opponentRaw ? Number(opponentRaw) : null;
     if (opponentId !== null) {
-      if (opponentId === user.id) throw new Error("You can't challenge yourself.");
-      if (!isMember(league.id, opponentId)) throw new Error("That person isn't in this group.");
+      if (opponentId === user.id) throw new UserError("You can't challenge yourself.");
+      if (!Number.isInteger(opponentId) || !(await isMember(league.id, opponentId))) {
+        throw new UserError("That person isn't in this group.");
+      }
     }
     const fair = noVigProbs(outcomes)[idx];
     const oppStake = opponentStake(stake, fair);
     const week = weekKey();
-    tx(() => {
-      ensureWallet(league, user.id, week);
-      if (!debit(league.id, user.id, week, stake)) throw new Error("Not enough tokens this week.");
-      run(
+    await tx(async () => {
+      await ensureWallet(league, user.id, week);
+      if (!(await debit(league.id, user.id, week, stake))) throw new UserError("Not enough tokens this week.");
+      await run(
         `INSERT INTO challenges (league_id, week, game_id, market, selection, point, fair_prob,
            challenger_id, opponent_id, challenger_stake, opponent_stake, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -246,7 +271,7 @@ export async function createChallenge(_: FormState, fd: FormData): Promise<FormS
       ok: `Challenge sent: you take ${describePick(market, outcome.name, outcome.point)} for ${stake}, they risk ${oppStake}. Winner takes ${stake + oppStake}.`,
     };
   } catch (e) {
-    return { error: (e as Error).message };
+    return userMessage(e);
   }
 }
 
@@ -255,40 +280,44 @@ export async function respondChallenge(fd: FormData) {
   await syncGames();
   const id = int(fd, "challenge_id");
   const action = str(fd, "action");
-  const c = one<{
+  if (Number.isNaN(id)) return;
+  const c = await one<{
     id: number; league_id: number; week: string; game_id: string; status: string;
     challenger_id: number; opponent_id: number | null; challenger_stake: number; opponent_stake: number;
   }>("SELECT * FROM challenges WHERE id = ?", id);
   if (!c || c.status !== "open") return;
-  const league = getLeague(c.league_id);
-  if (!league || !isMember(league.id, user.id)) return;
-  const game = getGame(c.game_id);
+  const league = await getLeague(c.league_id);
+  if (!league || !(await isMember(league.id, user.id))) return;
+  const game = await getGame(c.game_id);
 
-  tx(() => {
-    if (action === "accept") {
-      if (user.id === c.challenger_id) return;
-      if (c.opponent_id !== null && c.opponent_id !== user.id) return;
-      if (!game || game.commence_time <= Date.now()) return;
-      ensureWallet(league, user.id, c.week);
-      if (!debit(league.id, user.id, c.week, c.opponent_stake)) return;
-      run(
-        "UPDATE challenges SET status = 'accepted', opponent_id = ? WHERE id = ? AND status = 'open'",
-        user.id, c.id,
-      );
-    } else if (
-      (action === "cancel" && user.id === c.challenger_id) ||
-      (action === "decline" && user.id === c.opponent_id)
-    ) {
-      run(
-        "UPDATE challenges SET status = ?, settled_at = ? WHERE id = ?",
-        action === "cancel" ? "cancelled" : "declined", Date.now(), c.id,
-      );
-      run(
-        "UPDATE wallets SET balance = balance + ? WHERE league_id = ? AND user_id = ? AND week = ?",
-        c.challenger_stake, c.league_id, c.challenger_id, c.week,
-      );
-    }
-  });
+  try {
+    await tx(async () => {
+      if (action === "accept") {
+        if (user.id === c.challenger_id) return;
+        if (c.opponent_id !== null && c.opponent_id !== user.id) return;
+        if (!game || game.commence_time <= Date.now()) return;
+        await ensureWallet(league, user.id, c.week);
+        if (!(await debit(league.id, user.id, c.week, c.opponent_stake))) return;
+        const claimed = await run(
+          "UPDATE challenges SET status = 'accepted', opponent_id = ? WHERE id = ? AND status = 'open'",
+          user.id, c.id,
+        );
+        // Someone else got there first: roll back the debit.
+        if (claimed.changes !== 1) throw new UserError("Challenge already taken.");
+      } else if (
+        (action === "cancel" && user.id === c.challenger_id) ||
+        (action === "decline" && user.id === c.opponent_id)
+      ) {
+        const claimed = await run(
+          "UPDATE challenges SET status = ?, settled_at = ? WHERE id = ? AND status = 'open'",
+          action === "cancel" ? "cancelled" : "declined", Date.now(), c.id,
+        );
+        if (claimed.changes === 1) await credit(c.league_id, c.challenger_id, c.week, c.challenger_stake);
+      }
+    });
+  } catch (e) {
+    if (!(e instanceof UserError)) throw e;
+  }
   revalidatePath(`/groups/${c.league_id}`, "layout");
 }
 
@@ -297,10 +326,11 @@ export async function shareWin(fd: FormData) {
   const user = await requireUser();
   const kind = str(fd, "kind");
   const id = int(fd, "id");
+  if (Number.isNaN(id)) return;
   let post: { body: string; pick: string; odds: number | null; stake: number; payout: number } | null = null;
 
   if (kind === "bet") {
-    const b = one<{
+    const b = await one<{
       market: MarketKey; selection: string; point: number | null; price: number; stake: number;
       payout: number; league: string; home: string; away: string;
     }>(
@@ -317,7 +347,7 @@ export async function shareWin(fd: FormData) {
       };
     }
   } else if (kind === "challenge") {
-    const c = one<{
+    const c = await one<{
       market: MarketKey; selection: string; point: number | null; challenger_id: number;
       challenger_stake: number; opponent_stake: number; league: string;
       challenger: string; opponent: string; home: string; away: string;
@@ -343,9 +373,9 @@ export async function shareWin(fd: FormData) {
     }
   }
   if (!post) return;
-  run(
-    `INSERT OR IGNORE INTO posts (user_id, body, pick, odds, stake, payout, verified, bet_ref, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+  await run(
+    `INSERT INTO posts (user_id, body, pick, odds, stake, payout, verified, bet_ref, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (bet_ref) DO NOTHING`,
     user.id, post.body, post.pick, post.odds, post.stake, post.payout, `${kind}:${id}`, Date.now(),
   );
   revalidatePath("/");
@@ -355,7 +385,7 @@ export async function shareWin(fd: FormData) {
 /** Sample-data mode: finish a game immediately so you can watch bets settle. */
 export async function simulateFinish(fd: FormData) {
   await requireUser();
-  mockFinishNow(str(fd, "game_id"));
+  await mockFinishNow(str(fd, "game_id"));
   const leagueId = int(fd, "league_id");
-  if (leagueId) revalidatePath(`/groups/${leagueId}`, "layout");
+  if (!Number.isNaN(leagueId)) revalidatePath(`/groups/${leagueId}`, "layout");
 }

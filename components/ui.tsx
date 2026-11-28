@@ -66,6 +66,9 @@ export function ActionForm({
       <form
         ref={ref}
         className={className}
+        // `action` makes the form POST to the server even before the page's
+        // JavaScript loads; once it has, onSubmit takes over.
+        action={formAction}
         onSubmit={(e) => {
           e.preventDefault();
           if (pending) return;

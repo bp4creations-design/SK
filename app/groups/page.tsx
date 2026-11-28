@@ -6,7 +6,7 @@ import { ActionForm, SubmitButton } from "@/components/ui";
 
 export default async function GroupsPage() {
   const user = await requireUser();
-  const leagues = myLeagues(user.id);
+  const leagues = await myLeagues(user.id);
   return (
     <div className="grid gap-6 md:grid-cols-[1fr_320px]">
       <section>

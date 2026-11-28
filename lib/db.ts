@@ -1,65 +1,83 @@
 import "server-only";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import fs from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+
+/**
+ * Postgres everywhere:
+ * - DATABASE_URL set (Supabase): postgres.js over the network.
+ * - Not set (local dev): PGlite, an embedded Postgres stored in ./data/pglite.
+ *
+ * Write SQL with `?` placeholders; they're numbered to $1, $2… here.
+ * Timestamps are DOUBLE PRECISION (ms) and aggregates are cast to ::int so every
+ * number comes back as a plain JS number from both drivers.
+ */
 
 export const DATA_DIR = path.join(process.cwd(), "data");
 
+type Row = Record<string, unknown>;
+type Param = string | number | boolean | null;
+
+interface Conn {
+  query(text: string, params: Param[]): Promise<{ rows: Row[]; count: number }>;
+  exec(text: string): Promise<void>;
+  begin<T>(fn: (c: Conn) => Promise<T>): Promise<T>;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY,
-  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  id SERIAL PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
   display_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL
+  expires_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS posts (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id),
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   body TEXT NOT NULL,
   pick TEXT,
   odds INTEGER,
-  stake REAL,
-  payout REAL,
+  stake DOUBLE PRECISION,
+  payout DOUBLE PRECISION,
   image TEXT,
   verified INTEGER NOT NULL DEFAULT 0,
   bet_ref TEXT UNIQUE,
-  created_at INTEGER NOT NULL
+  created_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS post_likes (
   post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users(id),
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   PRIMARY KEY (post_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS comments (
-  id INTEGER PRIMARY KEY,
+  id SERIAL PRIMARY KEY,
   post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users(id),
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   body TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS leagues (
-  id INTEGER PRIMARY KEY,
+  id SERIAL PRIMARY KEY,
   name TEXT NOT NULL,
   invite_code TEXT NOT NULL UNIQUE,
   owner_id INTEGER NOT NULL REFERENCES users(id),
   weekly_bankroll INTEGER NOT NULL DEFAULT 1000,
-  created_at INTEGER NOT NULL
+  created_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS league_members (
   league_id INTEGER NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  joined_at INTEGER NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  joined_at DOUBLE PRECISION NOT NULL,
   PRIMARY KEY (league_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS wallets (
   league_id INTEGER NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users(id),
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   week TEXT NOT NULL,
   balance INTEGER NOT NULL,
   PRIMARY KEY (league_id, user_id, week)
@@ -68,109 +86,190 @@ CREATE TABLE IF NOT EXISTS games (
   id TEXT PRIMARY KEY,
   sport_key TEXT NOT NULL,
   sport_title TEXT NOT NULL,
-  commence_time INTEGER NOT NULL,
+  commence_time DOUBLE PRECISION NOT NULL,
   home TEXT NOT NULL,
   away TEXT NOT NULL,
   markets TEXT NOT NULL,
   home_score INTEGER,
   away_score INTEGER,
   completed INTEGER NOT NULL DEFAULT 0,
-  updated_at INTEGER NOT NULL
+  updated_at DOUBLE PRECISION NOT NULL
 );
 CREATE TABLE IF NOT EXISTS bets (
-  id INTEGER PRIMARY KEY,
+  id SERIAL PRIMARY KEY,
   league_id INTEGER NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users(id),
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   week TEXT NOT NULL,
   game_id TEXT NOT NULL REFERENCES games(id),
   market TEXT NOT NULL,
   selection TEXT NOT NULL,
-  point REAL,
+  point DOUBLE PRECISION,
   price INTEGER NOT NULL,
   stake INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   payout INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  settled_at INTEGER
+  created_at DOUBLE PRECISION NOT NULL,
+  settled_at DOUBLE PRECISION
 );
 CREATE TABLE IF NOT EXISTS challenges (
-  id INTEGER PRIMARY KEY,
+  id SERIAL PRIMARY KEY,
   league_id INTEGER NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
   week TEXT NOT NULL,
   game_id TEXT NOT NULL REFERENCES games(id),
   market TEXT NOT NULL,
   selection TEXT NOT NULL,
-  point REAL,
-  fair_prob REAL NOT NULL,
-  challenger_id INTEGER NOT NULL REFERENCES users(id),
-  opponent_id INTEGER REFERENCES users(id),
+  point DOUBLE PRECISION,
+  fair_prob DOUBLE PRECISION NOT NULL,
+  challenger_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  opponent_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   challenger_stake INTEGER NOT NULL,
   opponent_stake INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
   winner_id INTEGER,
-  created_at INTEGER NOT NULL,
-  settled_at INTEGER
+  created_at DOUBLE PRECISION NOT NULL,
+  settled_at DOUBLE PRECISION
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_bets_game ON bets(game_id, status);
 CREATE INDEX IF NOT EXISTS idx_ch_game ON challenges(game_id, status);
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at);
+CREATE INDEX IF NOT EXISTS idx_games_time ON games(commence_time);
+
+-- Supabase exposes the public schema through its REST API. Row Level Security
+-- with no policies blocks that API entirely; this app connects as the database
+-- owner, which bypasses RLS.
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE posts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE post_likes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE comments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE leagues ENABLE ROW LEVEL SECURITY;
+ALTER TABLE league_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE wallets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE games ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE challenges ENABLE ROW LEVEL SECURITY;
+ALTER TABLE meta ENABLE ROW LEVEL SECURITY;
 `;
 
-const g = globalThis as unknown as { __bbdb?: DatabaseSync };
+// ------------------------------------------------------------------ drivers
 
-function open() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const db = new DatabaseSync(path.join(DATA_DIR, "app.db"));
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-  db.exec(SCHEMA);
-  return db;
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function wrapPostgres(sql: any): Conn {
+  return {
+    async query(text, params) {
+      const r = await sql.unsafe(text, params);
+      return { rows: [...r] as Row[], count: r.count ?? 0 };
+    },
+    async exec(text) {
+      await sql.unsafe(text);
+    },
+    begin: (fn) => sql.begin((tx: any) => fn(wrapPostgres(tx))),
+  };
 }
 
-export const db: DatabaseSync = g.__bbdb ?? (g.__bbdb = open());
-
-// node:sqlite returns null-prototype rows; copy them into plain objects so they
-// can be passed to Client Components.
-export function one<T>(sql: string, ...params: SQLInputValue[]): T | undefined {
-  const row = db.prepare(sql).get(...params);
-  return row ? ({ ...row } as T) : undefined;
+function wrapPglite(pg: any, isTx = false): Conn {
+  return {
+    async query(text, params) {
+      const r = await pg.query(text, params);
+      return { rows: r.rows as Row[], count: r.affectedRows ?? 0 };
+    },
+    async exec(text) {
+      await pg.exec(text);
+    },
+    begin: (fn) => (isTx ? fn(wrapPglite(pg, true)) : pg.transaction((tx: any) => fn(wrapPglite(tx, true)))),
+  };
 }
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
-export function all<T>(sql: string, ...params: SQLInputValue[]): T[] {
-  return db.prepare(sql).all(...params).map((r) => ({ ...r }) as T);
-}
-
-export function run(sql: string, ...params: SQLInputValue[]) {
-  const r = db.prepare(sql).run(...params);
-  return { changes: Number(r.changes), id: Number(r.lastInsertRowid) };
-}
-
-let depth = 0;
-/** Runs fn atomically. Nested calls join the outer transaction. */
-export function tx<T>(fn: () => T): T {
-  if (depth > 0) return fn();
-  db.exec("BEGIN IMMEDIATE");
-  depth++;
-  try {
-    const r = fn();
-    db.exec("COMMIT");
-    return r;
-  } catch (e) {
-    db.exec("ROLLBACK");
-    throw e;
-  } finally {
-    depth--;
+async function connect(): Promise<Conn> {
+  const url = process.env.DATABASE_URL;
+  let conn: Conn;
+  if (url) {
+    const { default: postgres } = await import("postgres");
+    // prepare: false is required by Supabase's transaction pooler (port 6543).
+    const sql = postgres(url, { prepare: false, max: 5, idle_timeout: 20, onnotice: () => {} });
+    conn = wrapPostgres(sql);
+  } else {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(DATA_DIR, { recursive: true });
+    const pg = await PGlite.create(path.join(DATA_DIR, "pglite"));
+    conn = wrapPglite(pg);
   }
+  await conn.exec(SCHEMA);
+  return conn;
 }
 
-export function getMeta(key: string) {
-  return one<{ value: string }>("SELECT value FROM meta WHERE key = ?", key)?.value;
+const g = globalThis as unknown as { __bbconn?: Promise<Conn> };
+
+function getConn() {
+  if (!g.__bbconn) {
+    g.__bbconn = connect().catch((e) => {
+      g.__bbconn = undefined;
+      throw e;
+    });
+  }
+  return g.__bbconn;
 }
 
-export function setMeta(key: string, value: string) {
-  run(
-    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+const txStore = new AsyncLocalStorage<Conn>();
+
+async function q(sql: string, params: Param[]) {
+  const c = txStore.getStore() ?? (await getConn());
+  let i = 0;
+  const text = sql.replace(/\?/g, () => `$${++i}`);
+  return c.query(text, params);
+}
+
+// ------------------------------------------------------------------ helpers
+
+export async function one<T>(sql: string, ...params: Param[]): Promise<T | undefined> {
+  return (await q(sql, params)).rows[0] as T | undefined;
+}
+
+export async function all<T>(sql: string, ...params: Param[]): Promise<T[]> {
+  return (await q(sql, params)).rows as T[];
+}
+
+/** Runs a statement; `changes` is the number of rows affected. */
+export async function run(sql: string, ...params: Param[]) {
+  return { changes: (await q(sql, params)).count };
+}
+
+/** Runs fn in one transaction. Queries inside use it automatically; nested calls join it. */
+export async function tx<T>(fn: () => Promise<T>): Promise<T> {
+  if (txStore.getStore()) return fn();
+  const c = await getConn();
+  return c.begin((t) => txStore.run(t, fn));
+}
+
+export async function getMeta(key: string) {
+  return (await one<{ value: string }>("SELECT value FROM meta WHERE key = ?", key))?.value;
+}
+
+export async function setMeta(key: string, value: string) {
+  await run(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
     key,
     value,
   );
+}
+
+/**
+ * Claims a throttled job: returns true for at most one caller per `everyMs`,
+ * even with many servers running at once.
+ */
+export async function claimEvery(key: string, everyMs: number) {
+  const now = Date.now();
+  const r = await all(
+    `INSERT INTO meta (key, value) VALUES (?, ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value
+     WHERE meta.value::double precision <= ?
+     RETURNING key`,
+    key,
+    String(now),
+    now - everyMs,
+  );
+  return r.length > 0;
 }

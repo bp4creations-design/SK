@@ -16,7 +16,7 @@ export type FeedPost = {
   verified: number;
   created_at: number;
   likes: number;
-  liked: number;
+  liked: boolean;
 };
 
 export type FeedComment = {
