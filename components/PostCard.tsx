@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { addComment, deletePost, toggleCommentLike, toggleLike, toggleRepost } from "@/app/actions";
 import { formatPrice } from "@/lib/odds-math";
-import type { FeedComment, FeedPost } from "@/lib/posts";
+import { postImages, type FeedComment, type FeedPost } from "@/lib/posts";
+import { PhotoCarousel } from "./PhotoCarousel";
 import { LocalTime } from "./ui";
 
 const fmt = (n: number, verified: boolean) =>
@@ -99,10 +100,7 @@ export function PostCard({
         </div>
       )}
 
-      {post.image && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={post.image} alt="Bet slip screenshot" className="mt-3 max-h-[520px] w-full bg-black object-contain" />
-      )}
+      <PhotoCarousel images={postImages(post)} alt={`Photo from ${post.display_name}`} />
 
       <div className="flex items-center gap-5 px-4 py-3 text-sm">
         <form action={toggleLike}>

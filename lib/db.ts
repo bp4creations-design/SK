@@ -227,6 +227,8 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
   used_at DOUBLE PRECISION
 );
 CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id, kind, created_at);
+-- All of a post's photos, as a JSON array of URLs in order. posts.image keeps the first one.
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS images TEXT;
 CREATE TABLE IF NOT EXISTS comment_likes (
   comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

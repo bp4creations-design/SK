@@ -7,7 +7,6 @@ import {
   useContext,
   useEffect,
   useRef,
-  useState,
 } from "react";
 import { useFormStatus } from "react-dom";
 import type { FormState } from "@/app/actions";
@@ -88,29 +87,6 @@ export function ActionForm({
 }
 
 /** Renders a timestamp. Pass `now` (from the server render) for "5m ago"-style output. */
-export function FilePicker({ name, accept, label }: { name: string; accept: string; label: string }) {
-  const [file, setFile] = useState<string | null>(null);
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const form = ref.current?.form;
-    const clear = () => setFile(null);
-    form?.addEventListener("reset", clear);
-    return () => form?.removeEventListener("reset", clear);
-  }, []);
-  return (
-    <label className="btn-ghost cursor-pointer truncate">
-      <input
-        ref={ref}
-        type="file"
-        name={name}
-        accept={accept}
-        className="sr-only"
-        onChange={(e) => setFile(e.target.files?.[0]?.name ?? null)}
-      />
-      {file ? `📎 ${file}` : label}
-    </label>
-  );
-}
 
 export function LocalTime({ t, now }: { t: number; now?: number }) {
   const d = new Date(t);

@@ -15,6 +15,8 @@ export type FeedPost = {
   stake: number | null;
   payout: number | null;
   image: string | null;
+  /** JSON array of photo URLs; older posts only have `image`. Read with postImages(). */
+  images: string | null;
   verified: number;
   created_at: number;
   likes: number;
@@ -216,4 +218,17 @@ export async function onePost(postId: number, viewerId: number) {
     1,
   );
   return rows[0];
+}
+
+export const MAX_POST_PHOTOS = 10;
+
+/** A post's photos in order, for both new (images) and older (image) posts. */
+export function postImages(p: { image: string | null; images: string | null }): string[] {
+  if (p.images) {
+    try {
+      const list = JSON.parse(p.images);
+      if (Array.isArray(list)) return list.filter((u): u is string => typeof u === "string");
+    } catch {}
+  }
+  return p.image ? [p.image] : [];
 }

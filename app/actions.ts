@@ -60,6 +60,7 @@ import {
 } from "@/lib/teams";
 import { notify, notifyRivalry, type NotificationType } from "@/lib/notify";
 import { saveImage } from "@/lib/uploads";
+import { MAX_POST_PHOTOS } from "@/lib/posts";
 import { BIO_MAX, FAV_TEAM_MAX, FAVORITE_SPORTS, MAX_FAVORITE_SPORTS } from "@/lib/sports";
 import { addDays, dayKey, daysBetween, isDayKey, shortDate } from "@/lib/week";
 
@@ -256,16 +257,19 @@ export async function createPost(_: FormState, fd: FormData): Promise<FormState>
   if (teamId !== null && (Number.isNaN(teamId) || !(await isTeamMember(teamId, user.id)))) {
     return { error: "Join that team to post in it." };
   }
-  let image: string | null;
+  const files = fd.getAll("images").filter((f): f is File => f instanceof File && f.size > 0);
+  if (files.length > MAX_POST_PHOTOS) return { error: `Up to ${MAX_POST_PHOTOS} photos per post.` };
+  let images: string[];
   try {
-    image = await saveImage(fd.get("image"));
+    images = (await Promise.all(files.map((f) => saveImage(f)))).filter((u): u is string => !!u);
   } catch (e) {
     return { error: (e as Error).message };
   }
   await run(
-    `INSERT INTO posts (user_id, body, pick, odds, stake, payout, image, team_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    user.id, body, pick, odds, stake, payout, image, teamId, Date.now(),
+    `INSERT INTO posts (user_id, body, pick, odds, stake, payout, image, images, team_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    user.id, body, pick, odds, stake, payout, images[0] ?? null, images.length ? JSON.stringify(images) : null,
+    teamId, Date.now(),
   );
   revalidateFeeds();
   return { ok: "Posted!" };

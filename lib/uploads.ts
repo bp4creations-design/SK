@@ -90,8 +90,8 @@ function ensureBucket() {
 export async function saveImage(file: FormDataEntryValue | null): Promise<string | null> {
   if (!(file instanceof File) || file.size === 0) return null;
   const ext = TYPES[file.type];
-  if (!ext) throw new Error("Screenshot must be a PNG, JPG, WEBP or GIF.");
-  if (file.size > 5 * 1024 * 1024) throw new Error("Screenshot must be under 5 MB.");
+  if (!ext) throw new Error("Photos must be PNG, JPG, WEBP or GIF.");
+  if (file.size > 5 * 1024 * 1024) throw new Error("Each photo must be under 5 MB.");
   const name = `${crypto.randomBytes(12).toString("hex")}.${ext}`;
   const bytes = Buffer.from(await file.arrayBuffer());
 

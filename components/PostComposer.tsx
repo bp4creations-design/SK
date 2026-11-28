@@ -1,5 +1,7 @@
 import { createPost } from "@/app/actions";
-import { ActionForm, FilePicker, SubmitButton } from "./ui";
+import { MAX_POST_PHOTOS } from "@/lib/posts";
+import { ActionForm, SubmitButton } from "./ui";
+import { PhotoPicker } from "./PhotoPicker";
 
 /**
  * "Post a win" form. Pass `teamId` to post into one team (team page), or
@@ -29,8 +31,8 @@ export function PostComposer({
           <input name="payout" placeholder="Paid out" inputMode="decimal" className="col-span-2 sm:col-span-4" />
         </div>
         {teamId !== undefined && <input type="hidden" name="team_id" value={teamId} />}
+        <PhotoPicker max={MAX_POST_PHOTOS} />
         <div className="flex flex-wrap items-center gap-2">
-          <FilePicker name="image" accept="image/png,image/jpeg,image/webp,image/gif" label="📷 Add slip screenshot" />
           {teamId === undefined && teams.length > 0 && (
             <select name="team_id" defaultValue="" className="max-w-44" aria-label="Post to">
               <option value="">Post to: everyone</option>
