@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
+import { Analytics } from "@vercel/analytics/next";
 import { logout } from "./actions";
 import { getUser } from "@/lib/auth";
 import { BottomNav, TopNav } from "@/components/NavLinks";
@@ -64,6 +65,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           Free to play. Tokens have no cash value and can’t be bought, sold or redeemed.
         </footer>
         {user && <BottomNav username={user.username} />}
+        {/* Vercel Web Analytics: page views and visitors, no cookies. Only reports from Vercel deployments. */}
+        <Analytics />
       </body>
     </html>
   );
