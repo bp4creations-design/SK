@@ -33,6 +33,7 @@ import {
   periodName,
   SEASON_LIMITS,
   seasonEndKey,
+  seasonHasAction,
   seasonState,
   type League,
 } from "@/lib/leagues";
@@ -705,7 +706,11 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
     const state = seasonState(season);
     let changed: string | null = null;
 
-    if (state.status === "upcoming") {
+    // Once anyone has a bet or head-to-head in, dates, length and starting tokens are locked
+    // (moving them would leave those bets filed under the wrong challenge).
+    const locked = state.status === "active" || (state.status === "upcoming" && (await seasonHasAction(season)));
+
+    if (state.status === "upcoming" && !locked) {
       const prev = await one<{ start_key: string; period_days: number; periods: number }>(
         "SELECT start_key, period_days, periods FROM seasons WHERE league_id = ? AND number = ?",
         league.id, season.number - 1,
@@ -724,7 +729,7 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
         await run("UPDATE leagues SET weekly_bankroll = ? WHERE id = ?", f.bankroll, league.id);
         changed = `updated Season ${season.number}: ${describeSeason(f)}`;
       }
-    } else if (state.status === "active") {
+    } else if (locked) {
       const periods = int(fd, "periods");
       const min = state.index + 1;
       if (!(periods >= min && periods <= SEASON_LIMITS.maxPeriods)) {

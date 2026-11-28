@@ -10,6 +10,7 @@ import {
   periodRange,
   SEASON_LIMITS,
   seasonEndKey,
+  seasonHasAction,
 } from "@/lib/leagues";
 import { one } from "@/lib/db";
 import { addDays, dayKey, dayLabel, requestNow } from "@/lib/week";
@@ -43,6 +44,8 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
   // Tokens the next challenge hands out, and what the season ended on (carried into the next one).
   const nextTokens = challengeTokens(season, state.index + 1);
   const lastRefill = challengeTokens(season, Math.max(1, season.periods - 1));
+  // Bets already in lock the dates and tokens even before it starts.
+  const locked = state.status === "active" || (state.status === "upcoming" && (await seasonHasAction(season)));
   const nextStart = seasonEndKey(season) > today ? seasonEndKey(season) : today;
 
   return (
@@ -57,7 +60,11 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
         <div>
           <h2 className="font-bold">{season.periods === 1 ? "The challenge" : `Season ${season.number}`}</h2>
           <p className="text-sm text-muted">
-            {state.status === "upcoming" && <>Starts {dayLabel(season.start_key)}. You can change anything until then.</>}
+            {state.status === "upcoming" && (
+              locked
+                ? <>Starts {dayLabel(season.start_key)}. Players already have bets in, so the dates and tokens are locked.</>
+                : <>Starts {dayLabel(season.start_key)}. You can change anything until someone places a bet.</>
+            )}
             {state.status === "active" && (
               <>
                 Live now: {periodName(season, state.index)} of {season.periods} ({periodRange(season, state.index)}).
@@ -72,7 +79,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
             Rivalry name
             <input name="name" defaultValue={league.name} required maxLength={50} />
           </label>
-          {state.status === "upcoming" && (
+          {state.status === "upcoming" && !locked && (
             <SeasonFields
               start={season.start_key}
               minStart={minStart}
@@ -85,7 +92,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
               maxPeriods={SEASON_LIMITS.maxPeriods}
             />
           )}
-          {state.status === "active" && (
+          {locked && (
             <SeasonFields
               start={season.start_key}
               minStart={season.start_key}

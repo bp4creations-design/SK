@@ -1,5 +1,5 @@
 import "server-only";
-import { all, one, run } from "./db";
+import { all, one, run, tx } from "./db";
 import { addDays, dayKey, daysBetween, dayStarts, shortDate, weekKey } from "./week";
 
 export type League = {
@@ -177,7 +177,10 @@ export function listSeasons(leagueId: number) {
  */
 export async function currentSeason(league: League): Promise<Season> {
   const s = await one<Season>("SELECT * FROM seasons WHERE league_id = ? ORDER BY number DESC LIMIT 1", league.id);
-  if (s) return s;
+  if (s) {
+    await repairStrayKeys(s);
+    return s;
+  }
   const first = await one<{ week: string | null; created_at: number }>(
     `SELECT (SELECT MIN(week) FROM wallets WHERE league_id = l.id) AS week, l.created_at FROM leagues l WHERE l.id = ?`,
     league.id,
@@ -394,4 +397,63 @@ export function tokensSummary(s: Season) {
     text += ` (${s.refill_next.toLocaleString()} from ${periodName(s, s.refill_next_from)} on)`;
   }
   return text;
+}
+
+// ------------------------------------------------------------------ date-change safety
+
+/** Whether anyone has a bet or a live/finished head-to-head in this season yet. */
+export async function seasonHasAction(s: Season) {
+  const end = seasonEndKey(s);
+  return !!(await one(
+    `SELECT 1 WHERE EXISTS (SELECT 1 FROM bets WHERE league_id = ? AND week >= ? AND week < ?)
+        OR EXISTS (SELECT 1 FROM challenges WHERE league_id = ? AND week >= ? AND week < ?
+                   AND status NOT IN ('cancelled', 'declined', 'void'))`,
+    s.league_id, s.start_key, end, s.league_id, s.start_key, end,
+  ));
+}
+
+/**
+ * Tokens and bets are filed under their challenge's first day. If a season's dates changed
+ * after bets were in (older versions allowed it), some were left under a day that no longer
+ * starts a challenge. This moves them onto the challenge that day now belongs to, merging
+ * each player's stack: the new stack takes on the old stack's wins and losses.
+ */
+async function repairStrayKeys(s: Season) {
+  const end = seasonEndKey(s);
+  const findStray = async () =>
+    (await all<{ week: string }>(
+      `SELECT week FROM wallets WHERE league_id = ? AND week >= ? AND week < ?
+       UNION SELECT week FROM bets WHERE league_id = ? AND week >= ? AND week < ?
+       UNION SELECT week FROM challenges WHERE league_id = ? AND week >= ? AND week < ?`,
+      s.league_id, s.start_key, end, s.league_id, s.start_key, end, s.league_id, s.start_key, end,
+    ))
+      .map((r) => r.week)
+      .filter((k) => daysBetween(s.start_key, k) % s.period_days !== 0);
+  if (!(await findStray()).length) return;
+
+  await tx(async () => {
+    // One repair at a time per season; a second caller finds nothing left to do.
+    await one("SELECT id FROM seasons WHERE id = ? FOR UPDATE", s.id);
+    for (const stray of await findStray()) {
+      const target = periodKey(s, Math.floor(daysBetween(s.start_key, stray) / s.period_days));
+      const wallets = await all<{ user_id: number; balance: number; start_balance: number | null }>(
+        "SELECT user_id, balance, start_balance FROM wallets WHERE league_id = ? AND week = ?",
+        s.league_id, stray,
+      );
+      for (const w of wallets) {
+        const has = await one("SELECT 1 FROM wallets WHERE league_id = ? AND user_id = ? AND week = ?", s.league_id, w.user_id, target);
+        if (!has) {
+          await run("UPDATE wallets SET week = ? WHERE league_id = ? AND user_id = ? AND week = ?", target, s.league_id, w.user_id, stray);
+        } else {
+          await run(
+            "UPDATE wallets SET balance = balance + ? WHERE league_id = ? AND user_id = ? AND week = ?",
+            w.balance - (w.start_balance ?? s.bankroll), s.league_id, w.user_id, target,
+          );
+          await run("DELETE FROM wallets WHERE league_id = ? AND user_id = ? AND week = ?", s.league_id, w.user_id, stray);
+        }
+      }
+      await run("UPDATE bets SET week = ? WHERE league_id = ? AND week = ?", target, s.league_id, stray);
+      await run("UPDATE challenges SET week = ? WHERE league_id = ? AND week = ?", target, s.league_id, stray);
+    }
+  });
 }

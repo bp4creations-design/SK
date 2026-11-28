@@ -79,8 +79,8 @@ export function SeasonFields({
           <input type="hidden" name="period_days" value={periodDays} />
           <input type="hidden" name="bankroll" value={bankroll} />
           <p className="rounded-lg bg-card-2 px-3 py-2 text-sm text-muted">
-            Started {label(start)} · each challenge lasts {CHALLENGE_LENGTHS.find((l) => l.days === periodDays)?.label ?? `${periodDays} days`} ·{" "}
-            {bankroll.toLocaleString()} starting tokens. These are locked now that it’s running.
+            Begins {label(start)} · each challenge lasts {CHALLENGE_LENGTHS.find((l) => l.days === periodDays)?.label ?? `${periodDays} days`} ·{" "}
+            {bankroll.toLocaleString()} starting tokens. Locked now that bets are in.
           </p>
         </>
       ) : (
