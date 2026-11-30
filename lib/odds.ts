@@ -55,12 +55,17 @@ export async function syncGames() {
     if (isMock()) {
       if (await claimEvery("games_synced", 30_000)) await mockSync();
     } else {
-      const every = await oddsRefreshInterval();
-      if (every !== null && (await claimEvery("games_synced", every))) await liveOddsSync();
+      // Separate steps: running out of odds credits must never stop games from settling.
+      try {
+        const every = await oddsRefreshInterval();
+        if (every !== null && (await claimEvery("games_synced", every))) await liveOddsSync();
+      } catch (e) {
+        console.error("[odds] odds refresh failed", e);
+      }
       await liveScoresSync();
     }
   } catch (e) {
-    console.error("[odds] sync failed", e);
+    console.error("[odds] score sync failed", e);
   }
   await settleAll();
 }
@@ -69,8 +74,11 @@ export async function syncGames() {
 
 /** Credits one odds refresh costs: 3 markets × 1 region, per sport. */
 const ODDS_COST = 3 * SPORTS.length;
-/** Share of the remaining credits kept back for score checks (settling bets). */
-const SCORE_RESERVE = 0.25;
+/**
+ * Credits odds refreshes never touch, kept for the Odds API score fallback (2 each).
+ * Scores normally come from ESPN for free, so this only matters if ESPN is down.
+ */
+const SCORE_FLOOR = 40;
 const MIN_REFRESH = 15 * 60_000;
 
 function startOfNextMonth(now: number) {
@@ -85,7 +93,7 @@ function startOfNextMonth(now: number) {
 async function oddsRefreshInterval(): Promise<number | null> {
   const left = Number(await getMeta("odds_requests_remaining"));
   if (!Number.isFinite(left)) return MIN_REFRESH; // never called yet
-  const refreshes = Math.floor((left * (1 - SCORE_RESERVE)) / ODDS_COST);
+  const refreshes = Math.floor(Math.max(0, left - SCORE_FLOOR) / ODDS_COST);
   if (refreshes < 1) return null;
   const now = Date.now();
   return Math.max(MIN_REFRESH, (startOfNextMonth(now) - now) / refreshes);
@@ -128,7 +136,11 @@ type ApiScore = {
 async function apiGet<T>(path: string, params: Record<string, string>): Promise<T> {
   const qs = new URLSearchParams({ ...params, apiKey: process.env.ODDS_API_KEY! });
   const res = await fetch(`${API}${path}?${qs}`, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Odds API ${res.status}: ${await res.text()}`);
+  if (!res.ok) {
+    const text = await res.text();
+    if (res.status === 401 && /usage|quota|credits/i.test(text)) await setMeta("odds_requests_remaining", "0");
+    throw new Error(`Odds API ${res.status}: ${text.slice(0, 200)}`);
+  }
   const remaining = res.headers.get("x-requests-remaining");
   if (remaining) await setMeta("odds_requests_remaining", remaining);
   return (await res.json()) as T;
@@ -167,57 +179,145 @@ async function liveOddsSync() {
   }
 }
 
-/** Roughly how long a game runs, so we don't pay to ask for scores too early. */
+/** Roughly how long a game runs; we start asking for a final a little before this. */
 const GAME_LENGTH: Record<string, number> = {
-  americanfootball_nfl: 3.25 * 3600_000,
-  americanfootball_ncaaf: 3.5 * 3600_000,
-  basketball_nba: 2.4 * 3600_000,
-  basketball_ncaab: 2.2 * 3600_000,
-  icehockey_nhl: 2.6 * 3600_000,
-  baseball_mlb: 3 * 3600_000,
+  americanfootball_nfl: 2.75 * 3600_000,
+  americanfootball_ncaaf: 3 * 3600_000,
+  basketball_nba: 2 * 3600_000,
+  basketball_ncaab: 1.8 * 3600_000,
+  icehockey_nhl: 2.2 * 3600_000,
+  baseball_mlb: 2.5 * 3600_000,
 };
-const SCORE_CHECK_EVERY = 20 * 60_000;
+/** ESPN is free, so it can be checked often. The Odds API costs credits, so rarely. */
+const ESPN_CHECK_EVERY = 3 * 60_000;
+const ODDS_SCORE_CHECK_EVERY = 20 * 60_000;
 /** A scores call that looks back in time costs 2 credits. */
 const SCORE_COST = 2;
 
+/** ESPN's public scoreboard path for each Odds API sport. */
+const ESPN_PATH: Record<string, string> = {
+  americanfootball_nfl: "football/nfl",
+  americanfootball_ncaaf: "football/college-football",
+  basketball_nba: "basketball/nba",
+  basketball_ncaab: "basketball/mens-college-basketball",
+  icehockey_nhl: "hockey/nhl",
+  baseball_mlb: "baseball/mlb",
+};
+
+type DueGame = { id: string; sport_key: string; commence_time: number; home: string; away: string };
+type Final = { home: string; away: string; start: number; homeScore: number; awayScore: number };
+
+/** Eastern calendar date as YYYYMMDD, the way ESPN's scoreboard is keyed. */
+function espnDate(t: number) {
+  const p = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" })
+    .formatToParts(new Date(t));
+  const get = (k: string) => p.find((x) => x.type === k)!.value;
+  return `${get("year")}${get("month")}${get("day")}`;
+}
+
+/** Finished games on ESPN's scoreboard for one sport and day. Free; no key needed. */
+async function espnFinals(sport_key: string, date: string): Promise<Final[]> {
+  const res = await fetch(
+    `https://site.api.espn.com/apis/site/v2/sports/${ESPN_PATH[sport_key]}/scoreboard?dates=${date}&limit=400`,
+    { cache: "no-store", signal: AbortSignal.timeout(8000) },
+  );
+  if (!res.ok) throw new Error(`ESPN ${res.status}`);
+  type Ev = {
+    date: string;
+    competitions: { status: { type: { completed: boolean } }; competitors: { homeAway: string; score: string; team: { displayName: string } }[] }[];
+  };
+  const data = (await res.json()) as { events?: Ev[] };
+  const out: Final[] = [];
+  for (const ev of data.events ?? []) {
+    const c = ev.competitions?.[0];
+    if (!c?.status?.type?.completed) continue;
+    const home = c.competitors.find((x) => x.homeAway === "home");
+    const away = c.competitors.find((x) => x.homeAway === "away");
+    if (!home || !away) continue;
+    out.push({
+      home: home.team.displayName,
+      away: away.team.displayName,
+      start: Date.parse(ev.date),
+      homeScore: Number(home.score),
+      awayScore: Number(away.score),
+    });
+  }
+  return out;
+}
+
+const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+async function markFinal(id: string, homeScore: number, awayScore: number) {
+  if (!Number.isFinite(homeScore) || !Number.isFinite(awayScore)) return;
+  await run(
+    "UPDATE games SET home_score = ?, away_score = ?, completed = 1, updated_at = ? WHERE id = ? AND completed = 0",
+    homeScore, awayScore, Date.now(), id,
+  );
+}
+
 /**
- * Pulls final scores, but only for games that should be over by now and that
- * someone has a bet or challenge on. Each sport is checked at most every 20 minutes.
+ * Pulls final scores for games that should be over by now and that someone has a bet or
+ * head-to-head on. ESPN's free scoreboard first; the Odds API (credits) only for anything
+ * ESPN couldn't settle, such as a team name it spells differently.
  */
 async function liveScoresSync() {
   const now = Date.now();
-  const games = await all<{ sport_key: string; commence_time: number }>(
-    `SELECT g.sport_key, g.commence_time FROM games g
+  const due = (await all<DueGame>(
+    `SELECT g.id, g.sport_key, g.commence_time, g.home, g.away FROM games g
      WHERE g.completed = 0 AND g.commence_time < ? AND g.commence_time > ? AND g.id NOT LIKE 'mock\\_%' AND (
        EXISTS (SELECT 1 FROM bets b WHERE b.game_id = g.id AND b.status = 'pending') OR
        EXISTS (SELECT 1 FROM challenges c WHERE c.game_id = g.id AND c.status = 'accepted'))`,
-    now - 2 * 3600_000,
-    now - 3 * 86400_000, // the API only looks back 3 days
-  );
-  const oldestBySport = new Map<string, number>();
-  for (const g of games) {
-    if (now - g.commence_time < (GAME_LENGTH[g.sport_key] ?? 3 * 3600_000)) continue;
-    oldestBySport.set(g.sport_key, Math.min(oldestBySport.get(g.sport_key) ?? now, g.commence_time));
-  }
+    now - 90 * 60_000,
+    now - 3 * 86400_000, // the Odds API only looks back 3 days
+  )).filter((g) => now - g.commence_time >= (GAME_LENGTH[g.sport_key] ?? 2.5 * 3600_000));
+  if (!due.length) return;
 
-  for (const [sport_key, oldest] of oldestBySport) {
-    const left = Number(await getMeta("odds_requests_remaining"));
-    if (Number.isFinite(left) && left < SCORE_COST) {
-      console.warn("[odds] out of Odds API credits; bets will settle after the monthly reset");
-      return;
+  const bySport = new Map<string, DueGame[]>();
+  for (const g of due) bySport.set(g.sport_key, [...(bySport.get(g.sport_key) ?? []), g]);
+
+  for (const [sport_key, games] of bySport) {
+    let left = games;
+
+    if (ESPN_PATH[sport_key] && (await claimEvery(`espn_scores:${sport_key}`, ESPN_CHECK_EVERY))) {
+      try {
+        const dates = [...new Set(games.map((g) => espnDate(g.commence_time)))];
+        const finals = (await Promise.all(dates.map((d) => espnFinals(sport_key, d)))).flat();
+        const settled = new Set<string>();
+        for (const g of games) {
+          const f = finals.find(
+            (x) => norm(x.home) === norm(g.home) && norm(x.away) === norm(g.away) && Math.abs(x.start - g.commence_time) < 12 * 3600_000,
+          );
+          if (f) {
+            await markFinal(g.id, f.homeScore, f.awayScore);
+            settled.add(g.id);
+          }
+        }
+        left = games.filter((g) => !settled.has(g.id));
+      } catch (e) {
+        console.warn(`[scores] ESPN ${sport_key} failed; trying the Odds API`, e);
+      }
     }
-    if (!(await claimEvery(`scores_synced:${sport_key}`, SCORE_CHECK_EVERY))) continue;
-    const daysFrom = Math.min(3, Math.max(1, Math.ceil((now - oldest) / 86400_000)));
-    const scores = await apiGet<ApiScore[]>(`/sports/${sport_key}/scores`, { daysFrom: String(daysFrom) });
-    for (const s of scores) {
-      if (!s.completed || !s.scores) continue;
-      const h = s.scores.find((x) => x.name === s.home_team)?.score;
-      const a = s.scores.find((x) => x.name === s.away_team)?.score;
-      if (h == null || a == null) continue;
-      await run(
-        "UPDATE games SET home_score = ?, away_score = ?, completed = 1, updated_at = ? WHERE id = ? AND completed = 0",
-        Number(h), Number(a), now, s.id,
-      );
+    if (!left.length) continue;
+
+    // Fallback: the Odds API, if there are credits and it's been a while.
+    const credits = Number(await getMeta("odds_requests_remaining"));
+    if (Number.isFinite(credits) && credits < SCORE_COST) continue;
+    // Give ESPN a chance first: only fall back for games that have been due for 30+ minutes.
+    const overdue = left.filter((g) => now - g.commence_time >= (GAME_LENGTH[sport_key] ?? 2.5 * 3600_000) + 30 * 60_000);
+    if (!overdue.length || !(await claimEvery(`scores_synced:${sport_key}`, ODDS_SCORE_CHECK_EVERY))) continue;
+    try {
+      const oldest = Math.min(...overdue.map((g) => g.commence_time));
+      const daysFrom = Math.min(3, Math.max(1, Math.ceil((now - oldest) / 86400_000)));
+      const scores = await apiGet<ApiScore[]>(`/sports/${sport_key}/scores`, { daysFrom: String(daysFrom) });
+      for (const sc of scores) {
+        if (!sc.completed || !sc.scores) continue;
+        const h = sc.scores.find((x) => x.name === sc.home_team)?.score;
+        const a = sc.scores.find((x) => x.name === sc.away_team)?.score;
+        if (h == null || a == null) continue;
+        await markFinal(sc.id, Number(h), Number(a));
+      }
+    } catch (e) {
+      console.error(`[scores] Odds API ${sport_key} failed`, e);
     }
   }
 }
