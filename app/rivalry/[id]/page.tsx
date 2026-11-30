@@ -122,49 +122,73 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
 
   return (
     <div className="grid gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
+      <header className="grid gap-4">
+        {/* Back on the left; the owner's settings in the top-right corner. */}
+        <div className="flex items-center justify-between">
           <Link href="/rivalry" className="text-sm text-muted hover:text-foreground">← Team Rivalry</Link>
-          <h1 className="text-3xl font-black tracking-tight">
-            {league.name}
-            {league.is_private ? <span className="ml-2 align-middle text-xs font-semibold text-muted">🔒 Private</span> : null}
-          </h1>
-          <p className="text-sm text-muted">
-            {oneTime ? "One-time challenge" : `Season ${season.number}`} ·{" "}
-            {state.status === "active" ? (
-              <>{periodName(season, state.index)} of {season.periods} · runs through {dayLabel(addDays(periodKey(season, state.index), season.period_days - 1))}</>
-            ) : state.status === "upcoming" ? (
-              <>starts {dayLabel(season.start_key)}</>
-            ) : (
-              <>final</>
-            )}
-          </p>
-          <p className="text-sm text-muted">
-            {oneTime ? `${season.bankroll.toLocaleString()} tokens each` : `${tokensSummary(season)} · ${season.periods} challenges this season`}
-          </p>
-          {subSlug && (
-            <Link href={`/teams/${subSlug}`} className="mt-1 inline-block text-sm font-semibold text-brand hover:underline">
-              💬 t/{subSlug}: the rivalry’s team sub →
+          {isOwner && (
+            <Link
+              href={`/rivalry/${league.id}/settings`}
+              aria-label="Rivalry settings"
+              title="Rivalry settings"
+              className="flex items-center gap-2 rounded-full border border-line bg-card px-2.5 py-2 text-sm text-muted transition hover:border-brand hover:text-foreground sm:px-3.5"
+            >
+              <GearIcon />
+              <span className="hidden sm:inline">Settings</span>
             </Link>
           )}
         </div>
-        <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto sm:gap-4">
-          {isOwner && (
-            <Link href={`/rivalry/${league.id}/settings`} className="btn-ghost">⚙️ Settings</Link>
-          )}
+
+        <div className="grid gap-4 md:grid-cols-[1fr_auto] md:items-end">
+          <div className="min-w-0">
+            <h1 className="text-3xl font-black tracking-tight">
+              {league.name}
+              {league.is_private ? <span className="ml-2 align-middle text-xs font-semibold text-muted">🔒 Private</span> : null}
+            </h1>
+            <p className="mt-1 text-sm text-muted">
+              {oneTime ? "One-time challenge" : `Season ${season.number}`} ·{" "}
+              {state.status === "active" ? (
+                <>{periodName(season, state.index)} of {season.periods} · runs through {dayLabel(addDays(periodKey(season, state.index), season.period_days - 1))}</>
+              ) : state.status === "upcoming" ? (
+                <>starts {dayLabel(season.start_key)}</>
+              ) : (
+                <>final</>
+              )}
+            </p>
+            <p className="text-sm text-muted">
+              {oneTime ? `${season.bankroll.toLocaleString()} tokens each` : `${tokensSummary(season)} · ${season.periods} challenges this season`}
+            </p>
+            {subSlug && (
+              <Link
+                href={`/teams/${subSlug}`}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-sm font-semibold transition hover:border-brand"
+              >
+                <span aria-hidden>💬</span> Team chat <span aria-hidden className="text-muted">→</span>
+              </Link>
+            )}
+          </div>
+
           {myBalance !== null && week && (
-            <>
-              <div className="ml-auto text-right sm:ml-0">
-                <div className="text-xs uppercase tracking-wide text-muted">
+            <div className="relative flex items-center gap-4 overflow-hidden rounded-2xl border border-gold/30 bg-card p-4 md:min-w-80">
+              <div aria-hidden className="pointer-events-none absolute -left-10 -top-10 size-32 rounded-full bg-gold/10 blur-2xl" />
+              <div className="relative">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                   Your tokens{week !== key ? ` · ${periodName(season, indexOf(week))}` : ""}
                 </div>
-                <div className="tabular text-2xl font-black text-gold">{myBalance.toLocaleString()} 🪙</div>
+                <div className="tabular whitespace-nowrap text-2xl font-black leading-tight text-gold sm:text-3xl">
+                  {myBalance.toLocaleString()} <span aria-hidden className="text-xl sm:text-2xl">🪙</span>
+                </div>
               </div>
-              <Link href={`/rivalry/${league.id}/bet`} className="btn">Place bets →</Link>
-            </>
+              <Link
+                href={`/rivalry/${league.id}/bet`}
+                className="bg-brand-gradient relative ml-auto inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-3 font-bold text-white sm:px-5 shadow-lg shadow-brand/30 transition hover:-translate-y-0.5 hover:shadow-brand/50 hover:brightness-110"
+              >
+                <span aria-hidden>🎯</span> Place bets <span aria-hidden>→</span>
+              </Link>
+            </div>
           )}
         </div>
-      </div>
+      </header>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
         <div className="grid content-start gap-6">
@@ -461,6 +485,15 @@ function SeasonTable({ rows, me, season, anyPlayed, over }: {
         Net tokens won across every challenge this season (bets still in play count at their stake). Most at the end of the season wins it.
       </p>
     </section>
+  );
+}
+
+function GearIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-[18px]" aria-hidden>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
   );
 }
 
