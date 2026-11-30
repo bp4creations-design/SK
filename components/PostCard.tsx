@@ -156,25 +156,19 @@ export function PostCard({
  * page with every comment (pass `href`).
  */
 export function CommentItem({ c, now, href }: { c: FeedComment; now: number; href?: string }) {
-  const text = (
-    <>
-      <span className="font-semibold">{c.display_name}</span>{" "}
-      <span className="text-xs text-muted">
-        <LocalTime t={c.created_at} now={now} />
-      </span>
-      <span className="block whitespace-pre-wrap text-foreground/90">{c.body}</span>
-    </>
-  );
+  const body = <span className="block whitespace-pre-wrap text-foreground/90">{c.body}</span>;
   return (
     <li className="flex items-start gap-3 py-2 text-sm">
       <Link href={`/u/${c.username}`} className="mt-0.5">
         <Avatar name={c.display_name} src={c.avatar} size="size-7" />
       </Link>
-      {href ? (
-        <Link href={href} className="min-w-0 flex-1">{text}</Link>
-      ) : (
-        <div className="min-w-0 flex-1">{text}</div>
-      )}
+      <div className="min-w-0 flex-1">
+        <Link href={`/u/${c.username}`} className="font-semibold hover:text-brand hover:underline">{c.display_name}</Link>{" "}
+        <span className="text-xs text-muted">
+          <LocalTime t={c.created_at} now={now} />
+        </span>
+        {href ? <Link href={href} className="block">{body}</Link> : body}
+      </div>
       <form action={toggleCommentLike}>
         <input type="hidden" name="comment_id" value={c.id} />
         <button

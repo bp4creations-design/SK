@@ -35,10 +35,11 @@ import { CopyButton } from "@/components/CopyButton";
 import { LeaveRivalry } from "@/components/LeaveRivalry";
 import { ensureLeagueTeams, leagueTeamSlug } from "@/lib/teams";
 import { EXTRA_ROW, ShowMore } from "@/components/ShowMore";
+import { UserLink } from "@/components/UserLink";
 
 type BetRow = {
   week: string;
-  id: number; user_id: number; league_id: number; game_id: string; display_name: string; market: MarketKey; selection: string;
+  id: number; user_id: number; league_id: number; game_id: string; username: string; display_name: string; market: MarketKey; selection: string;
   point: number | null; price: number; stake: number; status: string; payout: number;
   home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
   settled_at: number | null; markets: string;
@@ -48,6 +49,7 @@ type ChallengeRow = {
   id: number; league_id: number; game_id: string; market: MarketKey; selection: string; point: number | null; status: string;
   challenger_id: number; opponent_id: number | null; winner_id: number | null;
   challenger_stake: number; opponent_stake: number; challenger: string; opponent: string | null;
+  challenger_username: string; opponent_username: string | null;
   home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
 };
 
@@ -82,13 +84,14 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const top = state.status === "over" ? await podium(league, season, state) : [];
 
   const bets = await all<BetRow>(
-    `SELECT b.*, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score, g.markets
+    `SELECT b.*, u.username, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score, g.markets
      FROM bets b JOIN users u ON u.id = b.user_id JOIN games g ON g.id = b.game_id
      WHERE b.league_id = ? AND b.week >= ? AND b.week < ? ORDER BY b.created_at DESC LIMIT 100`,
     league.id, week ?? "9999", seasonEndKey(season),
   );
   const challenges = await all<ChallengeRow>(
     `SELECT c.*, uc.display_name AS challenger, uo.display_name AS opponent,
+            uc.username AS challenger_username, uo.username AS opponent_username,
             g.home, g.away, g.commence_time, g.home_score, g.away_score
      FROM challenges c JOIN users uc ON uc.id = c.challenger_id
      LEFT JOIN users uo ON uo.id = c.opponent_id JOIN games g ON g.id = c.game_id
@@ -194,7 +197,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
                 {table.map((s, i) => (
                   <tr key={s.id} className={`border-t border-line ${s.id === user.id ? "bg-brand/10" : ""} ${showRow(i, s.id) ? "" : EXTRA_ROW}`}>
                     <td className="px-4 py-2.5 text-muted">{i === 0 ? "👑" : i + 1}</td>
-                    <td className="py-2.5 font-semibold">{s.display_name}</td>
+                    <td className="py-2.5 font-semibold"><UserLink username={s.username}>{s.display_name}</UserLink></td>
                     <td className="py-2.5 text-right">{s.balance.toLocaleString()}</td>
                     <td className="hidden py-2.5 text-right text-muted sm:table-cell">{s.at_risk.toLocaleString()}</td>
                     <td className={`py-2.5 text-right ${s.profit > 0 ? "text-win" : s.profit < 0 ? "text-loss" : "text-muted"}`}>
@@ -302,7 +305,9 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
                   <li key={w.week} className="flex justify-between gap-2">
                     <span>{periodName(season, indexOf(w.week))}</span>
                     <span className="text-right text-foreground">
-                      {w.winners.map((x) => x.display_name).join(", ")} ({w.winners[0]?.balance.toLocaleString()})
+                      {w.winners.map((x, i) => (
+                        <span key={x.user_id}>{i > 0 && ", "}<UserLink username={x.username}>{x.display_name}</UserLink></span>
+                      ))}{" "}({w.winners[0]?.balance.toLocaleString()})
                     </span>
                   </li>
                 ))}
@@ -317,7 +322,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
                   <li key={ps.id} className="flex justify-between gap-2">
                     <span className="text-muted">Season {ps.number}</span>
                     <span className="text-right">
-                      {champion ? <>{champion.display_name} <span className="tabular text-xs text-win">{signed(champion.net)}</span></> : "No winner"}
+                      {champion ? <><UserLink username={champion.username}>{champion.display_name}</UserLink> <span className="tabular text-xs text-win">{signed(champion.net)}</span></> : "No winner"}
                     </span>
                   </li>
                 ))}
@@ -362,7 +367,9 @@ function SeasonBanner({ season, status, startsAt, top, me, isOwner, leagueId, be
       ) : (
         <>
           <h2 className="text-lg font-black tracking-tight">
-            {what} is over{top[0] ? <>: <span className="text-gold">{top.filter((t) => t.place === 1).map((t) => t.display_name).join(" & ")}</span> {top.filter((t) => t.place === 1).length > 1 ? "share the crown" : "takes the crown"} 🏆</> : ""}
+            {what} is over{top[0] ? <>: <span className="text-gold">{top.filter((t) => t.place === 1).map((t, i) => (
+              <span key={t.id}>{i > 0 && " & "}<UserLink username={t.username}>{t.display_name}</UserLink></span>
+            ))}</span> {top.filter((t) => t.place === 1).length > 1 ? "share the crown" : "takes the crown"} 🏆</> : ""}
           </h2>
           {top.length > 0 && (
             <ol className="grid gap-2 sm:grid-cols-3">
@@ -373,7 +380,7 @@ function SeasonBanner({ season, status, startsAt, top, me, isOwner, leagueId, be
                 >
                   <span className="text-2xl leading-none" aria-label={`Place ${t.place}`}>{MEDAL[t.place - 1]}</span>
                   <div className="min-w-0">
-                    <div className="truncate font-semibold">{t.display_name}{t.id === me ? " (you)" : ""}</div>
+                    <div className="truncate font-semibold"><UserLink username={t.username}>{t.display_name}</UserLink>{t.id === me ? " (you)" : ""}</div>
                     <div className={`tabular text-sm ${t.net > 0 ? "text-win" : t.net < 0 ? "text-loss" : "text-muted"}`}>
                       {t.net > 0 ? "+" : t.net < 0 ? "−" : ""}{Math.abs(t.net).toLocaleString()} tokens
                     </div>
@@ -420,7 +427,7 @@ function SeasonTable({ rows, me, season, anyPlayed, over }: {
             {rows.map((r, i) => (
               <tr key={r.id} className={`border-t border-line ${r.id === me ? "bg-brand/10" : ""} ${i < 3 || r.id === me ? "" : EXTRA_ROW}`}>
                 <td className="px-4 py-2.5 text-muted">{i === 0 && r.played > 0 ? "🏆" : i + 1}</td>
-                <td className="py-2.5 font-semibold">{r.display_name}</td>
+                <td className="py-2.5 font-semibold"><UserLink username={r.username}>{r.display_name}</UserLink></td>
                 <td className={`py-2.5 text-right font-semibold ${r.net > 0 ? "text-win" : r.net < 0 ? "text-loss" : "text-muted"}`}>
                   {signed(r.net)}
                 </td>
@@ -477,7 +484,7 @@ function BetItem({ b, mine, now, tag, extra }: { b: BetRow; mine?: boolean; now:
       {tag && <span className="rounded bg-brand/15 px-2 py-0.5 text-xs font-semibold text-brand">{tag}</span>}
       <div className="min-w-[12rem] flex-1">
         <div className="font-semibold">
-          {!mine && <span className="text-muted">{b.display_name}: </span>}
+          {!mine && <span className="text-muted"><UserLink username={b.username}>{b.display_name}</UserLink>: </span>}
           {describePick(b.market, b.selection, b.point)} <span className="text-muted">({formatPrice(b.price)})</span>
         </div>
         <div className="text-xs text-muted">
@@ -540,13 +547,13 @@ function ChallengeItem({ c, me, now, extra }: { c: ChallengeRow; me: number; now
       </div>
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
         <div className="rounded-lg bg-card-2 px-3 py-2">
-          <div className="font-semibold">{c.challenger}</div>
+          <div className="font-semibold"><UserLink username={c.challenger_username}>{c.challenger}</UserLink></div>
           <div>{challengerPick}</div>
           <div className="tabular text-xs text-muted">risks {c.challenger_stake.toLocaleString()}</div>
         </div>
         <div className="text-center text-xs text-muted">vs<br /><span className="tabular text-gold">{pot.toLocaleString()}</span></div>
         <div className="rounded-lg bg-card-2 px-3 py-2">
-          <div className="font-semibold">{c.opponent ?? "Anyone"}</div>
+          <div className="font-semibold">{c.opponent && c.opponent_username ? <UserLink username={c.opponent_username}>{c.opponent}</UserLink> : "Anyone"}</div>
           <div>{opponentPick}</div>
           <div className="tabular text-xs text-muted">risks {c.opponent_stake.toLocaleString()}</div>
         </div>

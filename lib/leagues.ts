@@ -298,13 +298,13 @@ export async function standings(league: League, week: string, bankroll: number):
 
 export type ChallengeResult = {
   week: string;
-  winners: { week: string; user_id: number; display_name: string; balance: number }[];
+  winners: { week: string; user_id: number; username: string; display_name: string; balance: number }[];
 };
 
 /** Winner of each challenge keyed in [from, to): most tokens. Ties share the win. */
 export async function challengeWinners(leagueId: number, from: string, to: string): Promise<ChallengeResult[]> {
-  const rows = await all<{ week: string; user_id: number; display_name: string; balance: number }>(
-    `SELECT w.week, w.user_id, u.display_name, w.balance
+  const rows = await all<{ week: string; user_id: number; username: string; display_name: string; balance: number }>(
+    `SELECT w.week, w.user_id, u.username, u.display_name, w.balance
      FROM wallets w JOIN users u ON u.id = w.user_id
      WHERE w.league_id = ? AND w.week >= ? AND w.week < ?
        AND w.balance = (SELECT MAX(balance) FROM wallets x WHERE x.league_id = w.league_id AND x.week = w.week)
