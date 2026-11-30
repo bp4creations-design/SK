@@ -80,3 +80,12 @@ select {
     radial-gradient(closest-side at 22% 38%, rgb(37 99 235 / 0.28), transparent),
     radial-gradient(closest-side at 80% 45%, rgb(34 211 238 / 0.14), transparent);
 }
+
+/* Phone bet slip: slides up from the bottom. */
+@keyframes sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@media (max-width: 1023px) and (prefers-reduced-motion: no-preference) {
+  .sheet-up { animation: sheet-up 0.22s ease-out; }
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useMemo, useRef, useState } from "react";
+import { useActionState, useEffect, useMemo, useState } from "react";
 import { createChallenge, placeBet } from "@/app/actions";
 import {
   bookPayout,
@@ -51,14 +51,27 @@ export function OddsBoard({
   const [sport, setSport] = useState<string>("All");
   const [mode, setMode] = useState<Mode>("book");
   const [pick, setPick] = useState<Pick | null>(null);
-  const slipRef = useRef<HTMLDivElement>(null);
-  const choose = (p: Pick) => {
-    setPick(p);
-    // On phones the slip sits below the games; bring it into view.
-    if (window.matchMedia("(max-width: 1023px)").matches) {
-      requestAnimationFrame(() => slipRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
-    }
-  };
+  const [toast, setToast] = useState<string | null>(null);
+  const choose = (p: Pick) => setPick(p);
+
+  // On phones the slip is a sheet over the board: hold the page still and let Escape close it.
+  useEffect(() => {
+    if (!pick || !window.matchMedia("(max-width: 1023px)").matches) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPick(null);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [pick]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 4500);
+    return () => clearTimeout(t);
+  }, [toast]);
   const shown = sport === "All" ? games : games.filter((g) => g.sport === sport);
 
   return (
@@ -98,7 +111,27 @@ export function OddsBoard({
           <GameRow key={g.id} game={g} mode={mode} selected={pick} onPick={choose} />
         ))}
       </div>
-      <div ref={slipRef} className="scroll-mt-20 lg:sticky lg:top-20 lg:self-start">
+      {/* Phones: tap outside the sheet to close it. */}
+      {pick && (
+        <button
+          type="button"
+          aria-label="Close bet slip"
+          onClick={() => setPick(null)}
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[1px] lg:hidden"
+        />
+      )}
+      <div
+        role={pick ? "dialog" : undefined}
+        aria-modal={pick ? true : undefined}
+        aria-label={pick ? (mode === "book" ? "Bet slip" : "Challenge slip") : undefined}
+        className={
+          pick
+            ? // Phones: a sheet that slides up from the bottom. Desktop: the sticky sidebar.
+              "sheet-up fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl border-t border-line bg-card pb-[env(safe-area-inset-bottom)] shadow-2xl lg:z-auto lg:max-h-none lg:overflow-visible lg:rounded-none lg:border-0 lg:bg-transparent lg:pb-0 lg:shadow-none lg:sticky lg:top-20 lg:self-start"
+            : "hidden lg:sticky lg:top-20 lg:block lg:self-start"
+        }
+      >
+        {pick && <div aria-hidden className="mx-auto mt-2 h-1 w-10 rounded-full bg-muted/40 lg:hidden" />}
         <Slip
           pick={pick}
           mode={mode}
@@ -106,8 +139,19 @@ export function OddsBoard({
           balance={balance}
           friends={friends}
           onClear={() => setPick(null)}
+          onDone={setToast}
         />
       </div>
+
+      {/* Phones: the sheet closes after placing, so confirm it here. */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed inset-x-4 bottom-20 z-50 rounded-xl border border-win/40 bg-card px-4 py-3 text-sm text-win shadow-xl lg:hidden"
+        >
+          {toast}
+        </div>
+      )}
     </div>
   );
 }
@@ -195,6 +239,7 @@ function Slip({
   balance,
   friends,
   onClear,
+  onDone,
 }: {
   pick: Pick | null;
   mode: Mode;
@@ -202,6 +247,8 @@ function Slip({
   balance: number;
   friends: { id: number; display_name: string }[];
   onClear: () => void;
+  /** Called with the confirmation after a bet or challenge goes through. */
+  onDone: (message: string) => void;
 }) {
   const [stake, setStake] = useState("100");
   const [opponent, setOpponent] = useState("");
@@ -210,7 +257,11 @@ function Slip({
   const state = mode === "book" ? betState : chState;
 
   useEffect(() => {
-    if (betState?.ok || chState?.ok) onClear();
+    const ok = betState?.ok ?? chState?.ok;
+    if (ok) {
+      onClear();
+      onDone(ok);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [betState, chState]);
 
@@ -220,7 +271,7 @@ function Slip({
   const bookWin = pick ? bookPayout(n, pick.outcome.price) - n : 0;
 
   return (
-    <div className="card grid gap-3 p-4">
+    <div className="grid gap-3 p-4 lg:rounded-2xl lg:border lg:border-line lg:bg-card">
       <div className="flex items-center justify-between">
         <h2 className="font-bold">{mode === "book" ? "Bet slip" : "Challenge slip 🥊"}</h2>
         <span className="tabular text-sm text-gold">{balance.toLocaleString()} 🪙 available</span>
@@ -317,7 +368,8 @@ function Slip({
           )}
         </form>
       )}
-      <FormMessage state={state} />
+      {/* Errors show with the pick; a past "Locked in" only shows on the empty slip (desktop). */}
+      {(state?.error || !pick) && <FormMessage state={state} />}
     </div>
   );
 }
