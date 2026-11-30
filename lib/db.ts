@@ -209,6 +209,8 @@ ALTER TABLE seasons ADD COLUMN IF NOT EXISTS refill_next_from INTEGER;
 -- How many days before a challenge starts players may bet on its games. -1 = any time;
 -- NULL = automatic (any time for 1-day challenges, otherwise once the challenge starts).
 ALTER TABLE seasons ADD COLUMN IF NOT EXISTS bet_lead_days INTEGER;
+-- Set when the owner ends a season early: it's over from this instant (ms).
+ALTER TABLE seasons ADD COLUMN IF NOT EXISTS ended_at DOUBLE PRECISION;
 -- Tokens a wallet started its challenge with, so +/- stays right if the bankroll changes later.
 ALTER TABLE wallets ADD COLUMN IF NOT EXISTS start_balance INTEGER;
 UPDATE wallets w SET start_balance = l.weekly_bankroll FROM leagues l WHERE l.id = w.league_id AND w.start_balance IS NULL;

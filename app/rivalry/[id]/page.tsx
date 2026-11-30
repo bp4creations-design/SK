@@ -12,6 +12,8 @@ import {
   isMember,
   durationText,
   liveChallenge,
+  podium,
+  type PodiumSpot,
   openChallenges,
   seasonEndKey,
   pastChampions,
@@ -76,6 +78,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const anyPlayed = seasonTable.some((r) => r.played > 0);
   // A one-time challenge has no season to speak of: skip the season table, crowns list and wording.
   const oneTime = season.periods === 1;
+  const top = state.status === "over" ? await podium(league, season, state) : [];
 
   const bets = await all<BetRow>(
     `SELECT b.*, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score, g.markets
@@ -150,7 +153,8 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
               season={season}
               status={state.status}
               startsAt={state.seasonStartsAt}
-              champion={seasonTable.find((r) => r.played > 0)?.display_name}
+              top={top}
+              me={user.id}
               bettingOpen={open.length > 0}
               isOwner={isOwner}
               leagueId={league.id}
@@ -286,10 +290,13 @@ function signed(n: number) {
   return `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toLocaleString()}`;
 }
 
-function SeasonBanner({ season, status, startsAt, champion, isOwner, leagueId, bettingOpen }: {
-  season: Season; status: "upcoming" | "over"; startsAt: number; champion?: string; isOwner: boolean; leagueId: number;
-  bettingOpen?: boolean;
+const MEDAL = ["🏆", "🥈", "🥉"];
+
+function SeasonBanner({ season, status, startsAt, top, me, isOwner, leagueId, bettingOpen }: {
+  season: Season; status: "upcoming" | "over"; startsAt: number; top: PodiumSpot[]; me: number; isOwner: boolean;
+  leagueId: number; bettingOpen?: boolean;
 }) {
+  const what = season.periods === 1 ? "The challenge" : `Season ${season.number}`;
   return (
     <section className="card grid gap-2 border-brand/50 p-4">
       {status === "upcoming" ? (
@@ -309,15 +316,35 @@ function SeasonBanner({ season, status, startsAt, champion, isOwner, leagueId, b
         </>
       ) : (
         <>
-          <h2 className="font-bold">Season {season.number} is over{champion ? <>: 🏆 {champion} wins the season</> : ""}</h2>
+          <h2 className="text-lg font-black tracking-tight">
+            {what} is over{top[0] ? <>: <span className="text-gold">{top.filter((t) => t.place === 1).map((t) => t.display_name).join(" & ")}</span> {top.filter((t) => t.place === 1).length > 1 ? "share the crown" : "takes the crown"} 🏆</> : ""}
+          </h2>
+          {top.length > 0 && (
+            <ol className="grid gap-2 sm:grid-cols-3">
+              {top.map((t) => (
+                <li
+                  key={t.id}
+                  className={`flex items-center gap-3 rounded-xl border p-3 ${t.place === 1 ? "border-gold/60 bg-gold/10" : "border-line bg-card-2"} ${t.id === me ? "ring-1 ring-brand" : ""}`}
+                >
+                  <span className="text-2xl leading-none" aria-label={`Place ${t.place}`}>{MEDAL[t.place - 1]}</span>
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold">{t.display_name}{t.id === me ? " (you)" : ""}</div>
+                    <div className={`tabular text-sm ${t.net > 0 ? "text-win" : t.net < 0 ? "text-loss" : "text-muted"}`}>
+                      {t.net > 0 ? "+" : t.net < 0 ? "−" : ""}{Math.abs(t.net).toLocaleString()} tokens
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
           <p className="text-sm text-muted">
-            {isOwner ? "Set up the next season to open the board again." : "The board opens again when the owner starts the next season."}
+            {isOwner ? "Set up the next one whenever your crew is ready." : "The board opens again when the owner starts the next one."}
           </p>
         </>
       )}
       {isOwner && (
         <Link href={`/rivalry/${leagueId}/settings`} className="btn w-fit">
-          {status === "over" ? `Start Season ${season.number + 1} →` : "Edit season settings"}
+          {status === "over" ? "Start the next one →" : "Edit season settings"}
         </Link>
       )}
     </section>

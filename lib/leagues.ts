@@ -58,6 +58,8 @@ export type Season = {
   refill_next_from: number | null;
   /** Days before a challenge starts that its games open for betting. -1 = any time, null = automatic. */
   bet_lead_days: number | null;
+  /** When the owner ended it early (ms), else null. */
+  ended_at: number | null;
 };
 
 export { BET_LEAD_OPTIONS } from "./season-options";
@@ -149,6 +151,10 @@ export type SeasonState = {
 };
 
 export function seasonState(s: Season, now = Date.now()): SeasonState {
+  if (s.ended_at !== null && s.ended_at <= now) {
+    const at = s.ended_at;
+    return { status: "over", index: s.periods - 1, key: null, endsAt: at, seasonStartsAt: dayStarts(s.start_key), seasonEndsAt: at };
+  }
   const days = daysBetween(s.start_key, dayKey(now));
   const seasonStartsAt = dayStarts(s.start_key);
   const seasonEndsAt = dayStarts(seasonEndKey(s));
@@ -456,4 +462,22 @@ async function repairStrayKeys(s: Season) {
       await run("UPDATE challenges SET week = ? WHERE league_id = ? AND week = ?", target, s.league_id, stray);
     }
   });
+}
+
+// ------------------------------------------------------------------ final results
+
+export type PodiumSpot = SeasonRow & { place: number };
+
+/**
+ * Final top three by net winnings (for a one-time challenge that's the same order as most
+ * tokens). Ties share a place, so two people can both be 1st, and the next one is 3rd.
+ */
+export async function podium(league: League, s: Season, state: SeasonState): Promise<PodiumSpot[]> {
+  const rows = (await seasonLeaderboard(league, s, state)).filter((r) => r.played > 0);
+  const out: PodiumSpot[] = [];
+  rows.forEach((r, i) => {
+    const place = i > 0 && r.net === rows[i - 1].net ? out[i - 1].place : i + 1;
+    out.push({ ...r, place });
+  });
+  return out.filter((r) => r.place <= 3);
 }

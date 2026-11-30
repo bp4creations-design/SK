@@ -17,6 +17,7 @@ import { addDays, dayKey, dayLabel, requestNow } from "@/lib/week";
 import { startNextSeason, updateRivalrySettings } from "../../../actions";
 import { ActionForm, SubmitButton } from "@/components/ui";
 import { SeasonFields } from "@/components/SeasonFields";
+import { EndRivalryButton } from "@/components/EndRivalryButton";
 
 export default async function RivalrySettingsPage({ params }: PageProps<"/rivalry/[id]/settings">) {
   const user = await requireUser();
@@ -109,6 +110,17 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
           <SubmitButton pendingText="Saving…">Save</SubmitButton>
         </ActionForm>
       </section>
+
+      {state.status !== "over" && (
+        <section className="card grid gap-2 border-loss/40 p-4">
+          <h2 className="font-bold">End it early</h2>
+          <p className="text-sm text-muted">
+            Wrapping up before the last day? Ending now closes betting and locks in the final standings. The top three
+            get a congrats, and everyone sees the podium. Any bets still in play have to settle first.
+          </p>
+          <EndRivalryButton leagueId={league.id} name={league.name} />
+        </section>
+      )}
 
       {state.status === "over" && (
         <section className="card grid gap-3 p-4">

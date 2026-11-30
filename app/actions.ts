@@ -29,6 +29,8 @@ import {
   isMember,
   lengthAdj,
   liveChallenge,
+  members,
+  podium,
   periodKey,
   periodName,
   SEASON_LIMITS,
@@ -787,6 +789,71 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
   }
 }
 
+/**
+ * Owner ends the rivalry (its current season) right now. Only once nothing is in play, so no
+ * payout is lost; unaccepted challenges are called off. The top three get a congrats, and
+ * everyone else hears the final standings are in.
+ */
+export async function endRivalryNow(_: FormState, fd: FormData): Promise<FormState> {
+  let leagueId: number;
+  try {
+    const { league } = await ownedLeague(fd);
+    leagueId = league.id;
+    const season = await currentSeason(league);
+    const state = seasonState(season);
+    if (state.status === "over") throw new UserError("It’s already over.");
+    const end = seasonEndKey(season);
+    const inPlay = (await one<{ n: number }>(
+      `SELECT ((SELECT COUNT(*) FROM bets WHERE league_id = ? AND week >= ? AND week < ? AND status = 'pending')
+        + (SELECT COUNT(*) FROM challenges WHERE league_id = ? AND week >= ? AND week < ? AND status = 'accepted'))::int AS n`,
+      league.id, season.start_key, end, league.id, season.start_key, end,
+    ))!.n;
+    if (inPlay > 0) {
+      throw new UserError(
+        `${inPlay} bet${inPlay === 1 ? " is" : "s are"} still in play. You can end it once ${inPlay === 1 ? "it settles" : "they settle"}, so nobody loses a payout.`,
+      );
+    }
+
+    const now = Date.now();
+    await tx(async () => {
+      // Call off head-to-heads nobody accepted (refunding any from before stakes were held at accept).
+      const open = await all<{ challenger_id: number; week: string; challenger_stake: number; escrowed: number }>(
+        `UPDATE challenges SET status = 'cancelled', settled_at = ?
+         WHERE league_id = ? AND week >= ? AND week < ? AND status = 'open'
+         RETURNING challenger_id, week, challenger_stake, escrowed`,
+        now, league.id, season.start_key, end,
+      );
+      for (const c of open) if (c.escrowed) await credit(league.id, c.challenger_id, c.week, c.challenger_stake);
+      // Over from now; the season stops after the challenge in progress.
+      const ended = await run(
+        "UPDATE seasons SET periods = ?, ended_at = ? WHERE id = ? AND ended_at IS NULL",
+        state.status === "upcoming" ? 1 : state.index + 1, now, season.id,
+      );
+      if (ended.changes !== 1) throw new UserError("It’s already over.");
+    });
+
+    const final = await currentSeason(league);
+    const top = await podium(league, final, seasonState(final, now));
+    const link = `/rivalry/${league.id}`;
+    for (const t of top) {
+      const net = `${t.net >= 0 ? "+" : "−"}${Math.abs(t.net).toLocaleString()} tokens`;
+      const text =
+        t.place === 1 ? `🏆 You won ${league.name}! Final: ${net}. Congrats, champ.`
+        : t.place === 2 ? `🥈 2nd place in ${league.name} (${net}). Nicely done.`
+        : `🥉 3rd place in ${league.name} (${net}). You made the podium!`;
+      await notify(t.id, "rivalry_result", text, { link });
+    }
+    const onPodium = new Set(top.map((t) => t.id));
+    for (const m of await members(league.id)) {
+      if (!onPodium.has(m.id)) await notify(m.id, "rivalry_result", `🏁 ${league.name} is over. Final standings are in.`, { link });
+    }
+    revalidateFeeds();
+  } catch (e) {
+    return userMessage(e);
+  }
+  redirect(`/rivalry/${leagueId}`);
+}
+
 /** After a season ends, the owner starts the next one with fresh settings. */
 export async function startNextSeason(_: FormState, fd: FormData): Promise<FormState> {
   let leagueId: number;
@@ -1046,7 +1113,7 @@ export async function respondChallenge(fd: FormData) {
         if (c.opponent_id !== null && c.opponent_id !== user.id) return;
         if (!game || game.commence_time <= Date.now()) return;
         // Head-to-heads count toward the challenge their game is in, which must still be this season's.
-        if (ci === null || periodKey(live.season, ci) !== c.week) return;
+        if (live.state.status === "over" || ci === null || periodKey(live.season, ci) !== c.week) return;
         // Both stakes come out together, only now that the bet is on.
         if (!c.escrowed) {
           await ensureWallet(league.id, c.challenger_id, c.week, challengeTokens(live.season, ci));
