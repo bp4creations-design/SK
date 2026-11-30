@@ -17,6 +17,7 @@ import {
   type Outcome,
 } from "@/lib/odds-math";
 import { FormMessage, LocalTime, SubmitButton } from "./ui";
+import { TeamLogo } from "./TeamLogo";
 
 type BoardGame = {
   id: string;
@@ -24,8 +25,15 @@ type BoardGame = {
   commence_time: number;
   home: string;
   away: string;
+  homeLogo: string | null;
+  awayLogo: string | null;
   markets: Markets;
 };
+
+/** Logo for a pick: the team picked on moneylines and spreads; none for over/under. */
+function pickLogo(game: BoardGame, team: string) {
+  return team === game.home ? game.homeLogo : team === game.away ? game.awayLogo : null;
+}
 
 type Pick = { game: BoardGame; market: MarketKey; outcome: Outcome; index: number };
 type Mode = "book" | "h2h";
@@ -182,10 +190,16 @@ function GameRow({
         ))}
         {teams.map((team, row) => (
           <Row key={team}>
-            <div className="min-w-0 truncate font-semibold" title={team}>
+            <div className="flex min-w-0 items-center gap-1.5 truncate font-semibold" title={team}>
+              <TeamLogo src={row === 0 ? game.awayLogo : game.homeLogo} className="size-6" />
               <span className="sm:hidden">{team.split(" ").at(-1)}</span>
               <span className="hidden sm:inline">{team}</span>
-              {row === 1 && <span className="ml-1 text-xs font-normal text-muted">(home)</span>}
+              {row === 1 && (
+                <span className="text-xs font-normal text-muted" title="Home team">
+                  <span className="sm:hidden">H</span>
+                  <span className="hidden sm:inline">(home)</span>
+                </span>
+              )}
             </div>
             {cols.map((m) => {
               const outs = game.markets[m];
@@ -296,7 +310,10 @@ function Slip({
           <div className="rounded-lg border border-line bg-card-2 p-3">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <div className="font-semibold">{describePick(pick.market, pick.outcome.name, pick.outcome.point)}</div>
+                <div className="flex items-center gap-2 font-semibold">
+                  <TeamLogo src={pickLogo(pick.game, pick.outcome.name)} className="size-6" />
+                  {describePick(pick.market, pick.outcome.name, pick.outcome.point)}
+                </div>
                 <div className="text-xs text-muted">{pick.game.away} @ {pick.game.home}</div>
               </div>
               <button type="button" onClick={onClear} className="text-muted hover:text-foreground" aria-label="Remove pick">✕</button>

@@ -19,6 +19,7 @@ import { isMock, oddsStatus, syncGames, upcomingGames } from "@/lib/odds";
 import { dayLabel, dayStarts, requestNow } from "@/lib/week";
 import { LocalTime } from "@/components/ui";
 import { OddsBoard } from "@/components/OddsBoard";
+import { logoFor, teamLogos } from "@/lib/logos";
 
 export default async function BetPage({ params, searchParams }: PageProps<"/rivalry/[id]/bet">) {
   const user = await requireUser();
@@ -68,12 +69,15 @@ export default async function BetPage({ params, searchParams }: PageProps<"/riva
     );
   }
 
+  const logos = await teamLogos(byChallenge.get(ci)!.map((g) => g.sport_key));
   const games = byChallenge.get(ci)!.map((g) => ({
     id: g.id,
     sport: g.sport_title,
     commence_time: g.commence_time,
     home: g.home,
     away: g.away,
+    homeLogo: logoFor(logos, g.sport_key, g.home),
+    awayLogo: logoFor(logos, g.sport_key, g.away),
     markets: g.markets,
   }));
   const balance = await ensureWallet(league.id, user.id, periodKey(season, ci), challengeTokens(season, ci));

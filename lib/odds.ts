@@ -195,7 +195,7 @@ const ODDS_SCORE_CHECK_EVERY = 20 * 60_000;
 const SCORE_COST = 2;
 
 /** ESPN's public scoreboard path for each Odds API sport. */
-const ESPN_PATH: Record<string, string> = {
+export const ESPN_PATH: Record<string, string> = {
   americanfootball_nfl: "football/nfl",
   americanfootball_ncaaf: "football/college-football",
   basketball_nba: "basketball/nba",
@@ -245,7 +245,7 @@ async function espnFinals(sport_key: string, date: string): Promise<Final[]> {
   return out;
 }
 
-const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+export const normTeam = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 async function markFinal(id: string, homeScore: number, awayScore: number) {
   if (!Number.isFinite(homeScore) || !Number.isFinite(awayScore)) return;
@@ -285,7 +285,7 @@ async function liveScoresSync() {
         const settled = new Set<string>();
         for (const g of games) {
           const f = finals.find(
-            (x) => norm(x.home) === norm(g.home) && norm(x.away) === norm(g.away) && Math.abs(x.start - g.commence_time) < 12 * 3600_000,
+            (x) => normTeam(x.home) === normTeam(g.home) && normTeam(x.away) === normTeam(g.away) && Math.abs(x.start - g.commence_time) < 12 * 3600_000,
           );
           if (f) {
             await markFinal(g.id, f.homeScore, f.awayScore);

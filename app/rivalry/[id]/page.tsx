@@ -37,20 +37,22 @@ import { LeaveRivalry } from "@/components/LeaveRivalry";
 import { ensureLeagueTeams, leagueTeamSlug } from "@/lib/teams";
 import { EXTRA_ROW, ShowMore } from "@/components/ShowMore";
 import { UserLink } from "@/components/UserLink";
+import { TeamLogo } from "@/components/TeamLogo";
+import { logoFor, teamLogos, type LogoMap } from "@/lib/logos";
 
 type BetRow = {
   week: string;
   id: number; user_id: number; league_id: number; game_id: string; username: string; display_name: string; market: MarketKey; selection: string;
   point: number | null; price: number; stake: number; status: string; payout: number;
   home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
-  settled_at: number | null; markets: string;
+  settled_at: number | null; markets: string; sport_key: string;
 };
 
 type ChallengeRow = {
   id: number; league_id: number; game_id: string; market: MarketKey; selection: string; point: number | null; status: string;
   challenger_id: number; opponent_id: number | null; winner_id: number | null;
   challenger_stake: number; opponent_stake: number; challenger: string; opponent: string | null;
-  challenger_username: string; opponent_username: string | null;
+  challenger_username: string; opponent_username: string | null; sport_key: string;
   home: string; away: string; commence_time: number; home_score: number | null; away_score: number | null;
 };
 
@@ -86,7 +88,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const top = state.status === "over" ? await podium(league, season, state) : [];
 
   const bets = await all<BetRow>(
-    `SELECT b.*, u.username, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score, g.markets
+    `SELECT b.*, u.username, u.display_name, g.home, g.away, g.commence_time, g.home_score, g.away_score, g.markets, g.sport_key
      FROM bets b JOIN users u ON u.id = b.user_id JOIN games g ON g.id = b.game_id
      WHERE b.league_id = ? AND b.week >= ? AND b.week < ? ORDER BY b.created_at DESC LIMIT 100`,
     league.id, week ?? "9999", seasonEndKey(season),
@@ -94,7 +96,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const challenges = await all<ChallengeRow>(
     `SELECT c.*, uc.display_name AS challenger, uo.display_name AS opponent,
             uc.username AS challenger_username, uo.username AS opponent_username,
-            g.home, g.away, g.commence_time, g.home_score, g.away_score
+            g.home, g.away, g.commence_time, g.home_score, g.away_score, g.sport_key
      FROM challenges c JOIN users uc ON uc.id = c.challenger_id
      LEFT JOIN users uo ON uo.id = c.opponent_id JOIN games g ON g.id = c.game_id
      WHERE c.league_id = ? AND (c.week = ? OR c.status IN ('open','accepted'))
@@ -102,6 +104,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
      LIMIT 60`,
     league.id, week ?? "",
   );
+  const logos = await teamLogos([...bets, ...challenges].map((x) => x.sport_key));
   const myBets = bets.filter((b) => b.user_id === user.id);
   const othersBets = bets.filter((b) => b.user_id !== user.id);
   // Head-to-heads waiting on someone to accept, and ones that are on (or done).
@@ -241,7 +244,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
               <>
                 <ul className="divide-y divide-line">
                   {myBets.map((b, i) => (
-                    <BetItem key={b.id} b={b} now={now} mine tag={tagFor(b)} extra={i >= SHOW} />
+                    <BetItem key={b.id} b={b} now={now} mine tag={tagFor(b)} extra={i >= SHOW} logos={logos} />
                   ))}
                 </ul>
                 <ShowMore count={myBets.length - SHOW} noun="bet" />
@@ -261,7 +264,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
               <>
                 <ul className="divide-y divide-line">
                   {openChallengesList.map((c, i) => (
-                    <ChallengeItem key={c.id} c={c} me={user.id} now={now} extra={i >= SHOW} />
+                    <ChallengeItem key={c.id} c={c} me={user.id} now={now} extra={i >= SHOW} logos={logos} />
                   ))}
                 </ul>
                 <ShowMore count={openChallengesList.length - SHOW} noun="challenge" />
@@ -279,7 +282,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
               <>
                 <ul className="divide-y divide-line">
                   {lockedChallenges.map((c, i) => (
-                    <ChallengeItem key={c.id} c={c} me={user.id} now={now} extra={i >= SHOW} />
+                    <ChallengeItem key={c.id} c={c} me={user.id} now={now} extra={i >= SHOW} logos={logos} />
                   ))}
                 </ul>
                 <ShowMore count={lockedChallenges.length - SHOW} noun="head-to-head" />
@@ -294,7 +297,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
               </h2>
               <ul className="divide-y divide-line">
                 {othersBets.map((b, i) => (
-                  <BetItem key={b.id} b={b} now={now} tag={tagFor(b)} extra={i >= SHOW} />
+                  <BetItem key={b.id} b={b} now={now} tag={tagFor(b)} extra={i >= SHOW} logos={logos} />
                 ))}
               </ul>
               <ShowMore count={othersBets.length - SHOW} noun="bet" />
@@ -486,7 +489,9 @@ const STATUS_STYLE: Record<string, string> = {
   cashed: "bg-brand/15 text-brand",
 };
 
-function BetItem({ b, mine, now, tag, extra }: { b: BetRow; mine?: boolean; now: number; tag?: string; extra?: boolean }) {
+function BetItem({ b, mine, now, tag, extra, logos }: {
+  b: BetRow; mine?: boolean; now: number; tag?: string; extra?: boolean; logos: LogoMap;
+}) {
   const started = b.commence_time <= now;
   const live = b.status === "pending" && started;
   const offer = mine && b.status === "pending" && !started ? cashOutOffer(b, JSON.parse(b.markets)) : null;
@@ -499,6 +504,7 @@ function BetItem({ b, mine, now, tag, extra }: { b: BetRow; mine?: boolean; now:
       <div className="min-w-[12rem] flex-1">
         <div className="font-semibold">
           {!mine && <span className="text-muted"><UserLink username={b.username}>{b.display_name}</UserLink>: </span>}
+          <TeamLogo src={logoFor(logos, b.sport_key, b.selection)} className="mr-1.5 size-5 align-[-0.3em]" />
           {describePick(b.market, b.selection, b.point)} <span className="text-muted">({formatPrice(b.price)})</span>
         </div>
         <div className="text-xs text-muted">
@@ -533,7 +539,12 @@ function BetItem({ b, mine, now, tag, extra }: { b: BetRow; mine?: boolean; now:
   );
 }
 
-function ChallengeItem({ c, me, now, extra }: { c: ChallengeRow; me: number; now: number; extra?: boolean }) {
+function ChallengeItem({ c, me, now, extra, logos }: {
+  c: ChallengeRow; me: number; now: number; extra?: boolean; logos: LogoMap;
+}) {
+  // Each side's team (none on over/under, where both sides are the same game).
+  const mySideTeam = c.market === "totals" ? null : c.selection;
+  const otherSideTeam = mySideTeam === null ? null : mySideTeam === c.home ? c.away : c.home;
   const challengerPick = describePick(c.market, c.selection, c.point);
   const opponentPick = otherPick(c.market, c.selection, c.point, c.home, c.away);
   const pot = c.challenger_stake + c.opponent_stake;
@@ -562,13 +573,19 @@ function ChallengeItem({ c, me, now, extra }: { c: ChallengeRow; me: number; now
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
         <div className="rounded-lg bg-card-2 px-3 py-2">
           <div className="font-semibold"><UserLink username={c.challenger_username}>{c.challenger}</UserLink></div>
-          <div>{challengerPick}</div>
+          <div className="flex items-center gap-1.5">
+            <TeamLogo src={mySideTeam ? logoFor(logos, c.sport_key, mySideTeam) : null} />
+            {challengerPick}
+          </div>
           <div className="tabular text-xs text-muted">risks {c.challenger_stake.toLocaleString()}</div>
         </div>
         <div className="text-center text-xs text-muted">vs<br /><span className="tabular text-gold">{pot.toLocaleString()}</span></div>
         <div className="rounded-lg bg-card-2 px-3 py-2">
           <div className="font-semibold">{c.opponent && c.opponent_username ? <UserLink username={c.opponent_username}>{c.opponent}</UserLink> : "Anyone"}</div>
-          <div>{opponentPick}</div>
+          <div className="flex items-center gap-1.5">
+            <TeamLogo src={otherSideTeam ? logoFor(logos, c.sport_key, otherSideTeam) : null} />
+            {opponentPick}
+          </div>
           <div className="tabular text-xs text-muted">risks {c.opponent_stake.toLocaleString()}</div>
         </div>
       </div>
