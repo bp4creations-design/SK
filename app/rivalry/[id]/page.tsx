@@ -34,6 +34,7 @@ import { LocalTime, SubmitButton } from "@/components/ui";
 import { CopyButton } from "@/components/CopyButton";
 import { LeaveRivalry } from "@/components/LeaveRivalry";
 import { ensureLeagueTeams, leagueTeamSlug } from "@/lib/teams";
+import { EXTRA_ROW, ShowMore } from "@/components/ShowMore";
 
 type BetRow = {
   week: string;
@@ -98,6 +99,14 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   );
   const myBets = bets.filter((b) => b.user_id === user.id);
   const othersBets = bets.filter((b) => b.user_id !== user.id);
+  // Head-to-heads waiting on someone to accept, and ones that are on (or done).
+  const openChallengesList = challenges.filter((c) => c.status === "open");
+  const lockedChallenges = challenges.filter((c) => ["accepted", "settled", "push"].includes(c.status));
+  /** Lists show this many before "Show more". */
+  const SHOW = 2;
+  /** Standings always show the top three plus you. */
+  const showRow = (i: number, id: number) => i < 3 || id === user.id;
+  const tagFor = (b: { week: string }) => (b.week !== week ? periodName(season, indexOf(b.week)) : undefined);
 
   const h = await headers();
   const origin = `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host")}`;
@@ -166,7 +175,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
           )}
 
           {week && (
-          <section className="card overflow-hidden">
+          <section className="group/more card overflow-hidden">
             <h2 className="border-b border-line px-4 py-3 font-bold">
               {periodName(season, indexOf(week))} standings{state.status === "over" ? " (final)" : ""}
             </h2>
@@ -183,7 +192,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
               </thead>
               <tbody className="tabular">
                 {table.map((s, i) => (
-                  <tr key={s.id} className={`border-t border-line ${s.id === user.id ? "bg-brand/10" : ""}`}>
+                  <tr key={s.id} className={`border-t border-line ${s.id === user.id ? "bg-brand/10" : ""} ${showRow(i, s.id) ? "" : EXTRA_ROW}`}>
                     <td className="px-4 py-2.5 text-muted">{i === 0 ? "👑" : i + 1}</td>
                     <td className="py-2.5 font-semibold">{s.display_name}</td>
                     <td className="py-2.5 text-right">{s.balance.toLocaleString()}</td>
@@ -196,46 +205,82 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
                 ))}
               </tbody>
             </table>
+            <ShowMore count={table.filter((s, i) => !showRow(i, s.id)).length} noun="player" />
             <p className="border-t border-line px-4 py-2 text-xs text-muted">
               Ranked by tokens plus tokens in play. Most tokens when the challenge ends takes the crown 👑.
             </p>
           </section>
           )}
 
-          <section className="card">
-            <h2 className="border-b border-line px-4 py-3 font-bold">Head-to-head 🥊</h2>
-            {challenges.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted">
-                No challenges yet. On the betting board, pick a line and choose “Challenge a friend.”
-              </p>
-            ) : (
-              <ul className="divide-y divide-line">
-                {challenges.map((c) => (
-                  <ChallengeItem key={c.id} c={c} me={user.id} now={now} />
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className="card">
-            <h2 className="border-b border-line px-4 py-3 font-bold">Your bets this challenge</h2>
+          <section className="group/more card">
+            <h2 className="border-b border-line px-4 py-3 font-bold">
+              Your bets{myBets.length ? <span className="font-normal text-muted"> · {myBets.length}</span> : null}
+            </h2>
             {myBets.length === 0 ? (
               <p className="px-4 py-6 text-sm text-muted">
                 No bets yet.{open.length > 0 && <> <Link href={`/rivalry/${league.id}/bet`} className="text-brand hover:underline">Open the board</Link>.</>}
               </p>
             ) : (
-              <ul className="divide-y divide-line">
-                {myBets.map((b) => <BetItem key={b.id} b={b} now={now} mine tag={b.week !== week ? periodName(season, indexOf(b.week)) : undefined} />)}
-              </ul>
+              <>
+                <ul className="divide-y divide-line">
+                  {myBets.map((b, i) => (
+                    <BetItem key={b.id} b={b} now={now} mine tag={tagFor(b)} extra={i >= SHOW} />
+                  ))}
+                </ul>
+                <ShowMore count={myBets.length - SHOW} noun="bet" />
+              </>
+            )}
+          </section>
+
+          <section className="group/more card">
+            <h2 className="border-b border-line px-4 py-3 font-bold">
+              Open challenges 🥊{openChallengesList.length ? <span className="font-normal text-muted"> · {openChallengesList.length}</span> : null}
+            </h2>
+            {openChallengesList.length === 0 ? (
+              <p className="px-4 py-5 text-sm text-muted">
+                Nothing waiting to be accepted. On the betting board, switch to Head-to-head and pick a line to call someone out.
+              </p>
+            ) : (
+              <>
+                <ul className="divide-y divide-line">
+                  {openChallengesList.map((c, i) => (
+                    <ChallengeItem key={c.id} c={c} me={user.id} now={now} extra={i >= SHOW} />
+                  ))}
+                </ul>
+                <ShowMore count={openChallengesList.length - SHOW} noun="challenge" />
+              </>
+            )}
+          </section>
+
+          <section className="group/more card">
+            <h2 className="border-b border-line px-4 py-3 font-bold">
+              Accepted head-to-heads 🔒{lockedChallenges.length ? <span className="font-normal text-muted"> · {lockedChallenges.length}</span> : null}
+            </h2>
+            {lockedChallenges.length === 0 ? (
+              <p className="px-4 py-5 text-sm text-muted">None accepted yet. Once someone takes a challenge, it locks in here.</p>
+            ) : (
+              <>
+                <ul className="divide-y divide-line">
+                  {lockedChallenges.map((c, i) => (
+                    <ChallengeItem key={c.id} c={c} me={user.id} now={now} extra={i >= SHOW} />
+                  ))}
+                </ul>
+                <ShowMore count={lockedChallenges.length - SHOW} noun="head-to-head" />
+              </>
             )}
           </section>
 
           {othersBets.length > 0 && (
-            <section className="card">
-              <h2 className="border-b border-line px-4 py-3 font-bold">Rivalry action</h2>
+            <section className="group/more card">
+              <h2 className="border-b border-line px-4 py-3 font-bold">
+                Rivalry action <span className="font-normal text-muted">· {othersBets.length}</span>
+              </h2>
               <ul className="divide-y divide-line">
-                {othersBets.map((b) => <BetItem key={b.id} b={b} now={now} tag={b.week !== week ? periodName(season, indexOf(b.week)) : undefined} />)}
+                {othersBets.map((b, i) => (
+                  <BetItem key={b.id} b={b} now={now} tag={tagFor(b)} extra={i >= SHOW} />
+                ))}
               </ul>
+              <ShowMore count={othersBets.length - SHOW} noun="bet" />
             </section>
           )}
         </div>
@@ -355,7 +400,7 @@ function SeasonTable({ rows, me, season, anyPlayed, over }: {
   rows: SeasonRow[]; me: number; season: Season; anyPlayed: boolean; over: boolean;
 }) {
   return (
-    <section className="card overflow-hidden">
+    <section className="group/more card overflow-hidden">
       <h2 className="border-b border-line px-4 py-3 font-bold">Season {season.number} leaderboard{over ? " (final)" : ""}</h2>
       {!anyPlayed ? (
         <p className="px-4 py-6 text-sm text-muted">Season totals show up once the first challenge starts.</p>
@@ -373,7 +418,7 @@ function SeasonTable({ rows, me, season, anyPlayed, over }: {
           </thead>
           <tbody className="tabular">
             {rows.map((r, i) => (
-              <tr key={r.id} className={`border-t border-line ${r.id === me ? "bg-brand/10" : ""}`}>
+              <tr key={r.id} className={`border-t border-line ${r.id === me ? "bg-brand/10" : ""} ${i < 3 || r.id === me ? "" : EXTRA_ROW}`}>
                 <td className="px-4 py-2.5 text-muted">{i === 0 && r.played > 0 ? "🏆" : i + 1}</td>
                 <td className="py-2.5 font-semibold">{r.display_name}</td>
                 <td className={`py-2.5 text-right font-semibold ${r.net > 0 ? "text-win" : r.net < 0 ? "text-loss" : "text-muted"}`}>
@@ -387,6 +432,7 @@ function SeasonTable({ rows, me, season, anyPlayed, over }: {
           </tbody>
         </table>
       )}
+      {anyPlayed && <ShowMore count={rows.filter((r, i) => !(i < 3 || r.id === me)).length} noun="player" />}
       <p className="border-t border-line px-4 py-2 text-xs text-muted">
         Net tokens won across every challenge this season (bets still in play count at their stake). Most at the end of the season wins it.
       </p>
@@ -419,17 +465,17 @@ const STATUS_STYLE: Record<string, string> = {
   cashed: "bg-brand/15 text-brand",
 };
 
-function BetItem({ b, mine, now, tag }: { b: BetRow; mine?: boolean; now: number; tag?: string }) {
+function BetItem({ b, mine, now, tag, extra }: { b: BetRow; mine?: boolean; now: number; tag?: string; extra?: boolean }) {
   const started = b.commence_time <= now;
   const live = b.status === "pending" && started;
   const offer = mine && b.status === "pending" && !started ? cashOutOffer(b, JSON.parse(b.markets)) : null;
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm">
+    <li className={`flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm ${extra ? "hidden group-has-[.more-toggle:checked]/more:flex" : "flex"}`}>
       <span className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${STATUS_STYLE[b.status]}`}>
         {live ? "live" : b.status}
       </span>
       {tag && <span className="rounded bg-brand/15 px-2 py-0.5 text-xs font-semibold text-brand">{tag}</span>}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[12rem] flex-1">
         <div className="font-semibold">
           {!mine && <span className="text-muted">{b.display_name}: </span>}
           {describePick(b.market, b.selection, b.point)} <span className="text-muted">({formatPrice(b.price)})</span>
@@ -444,7 +490,7 @@ function BetItem({ b, mine, now, tag }: { b: BetRow; mine?: boolean; now: number
           </div>
         )}
       </div>
-      <div className="tabular text-right">
+      <div className="tabular ml-auto text-right">
         <div>{b.stake.toLocaleString()} 🪙</div>
         {b.status === "won" && <div className="text-xs text-win">+{(b.payout - b.stake).toLocaleString()}</div>}
         {b.status === "cashed" && (
@@ -466,7 +512,7 @@ function BetItem({ b, mine, now, tag }: { b: BetRow; mine?: boolean; now: number
   );
 }
 
-function ChallengeItem({ c, me, now }: { c: ChallengeRow; me: number; now: number }) {
+function ChallengeItem({ c, me, now, extra }: { c: ChallengeRow; me: number; now: number; extra?: boolean }) {
   const challengerPick = describePick(c.market, c.selection, c.point);
   const opponentPick = otherPick(c.market, c.selection, c.point, c.home, c.away);
   const pot = c.challenger_stake + c.opponent_stake;
@@ -484,7 +530,7 @@ function ChallengeItem({ c, me, now }: { c: ChallengeRow; me: number; now: numbe
   const winnerName = c.winner_id === c.challenger_id ? c.challenger : c.opponent;
 
   return (
-    <li className="grid gap-2 px-4 py-3 text-sm">
+    <li className={`gap-2 px-4 py-3 text-sm ${extra ? "hidden group-has-[.more-toggle:checked]/more:grid" : "grid"}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${style}`}>{label}</span>
         <span className="text-xs text-muted">
