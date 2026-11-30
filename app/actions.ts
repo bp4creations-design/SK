@@ -29,6 +29,7 @@ import {
   isMember,
   lengthAdj,
   liveChallenge,
+  inPlayCount,
   members,
   podium,
   periodKey,
@@ -528,53 +529,73 @@ export async function transferTeam(fd: FormData) {
 }
 
 /** Leaves a Team Rivalry. Blocked while you still have tokens riding on games there. */
-export async function leaveLeague(_: FormState, fd: FormData): Promise<FormState> {
-  const user = await requireUser();
-  const leagueId = int(fd, "league_id");
-  if (Number.isNaN(leagueId)) return { error: "Rivalry not found." };
-  const action = await one<{ n: number }>(
-    `SELECT (
-       (SELECT COUNT(*) FROM bets WHERE league_id = ? AND user_id = ? AND status = 'pending') +
-       (SELECT COUNT(*) FROM challenges WHERE league_id = ? AND status = 'accepted'
-          AND (challenger_id = ? OR opponent_id = ?))
-     )::int AS n`,
-    leagueId, user.id, leagueId, user.id, user.id,
-  );
-  if (action && action.n > 0) {
-    return { error: "You still have bets or accepted challenges in play here. You can leave once they settle." };
-  }
+/**
+ * Takes someone out of a rivalry: calls off their open challenges (refunding any that held
+ * tokens under the old rule), declines ones sent to them, hands ownership on if needed, and
+ * removes them from the rivalry's team sub. Callers check nothing is in play first.
+ */
+async function removeFromLeague(leagueId: number, userId: number) {
   await tx(async () => {
-    // Call off your open challenges (refunding any that took tokens under the old rule)
-    // and decline ones sent to you.
     const mine = await all<{ id: number; week: string; challenger_stake: number; escrowed: number }>(
       `UPDATE challenges SET status = 'cancelled', settled_at = ?
        WHERE league_id = ? AND challenger_id = ? AND status = 'open'
        RETURNING id, week, challenger_stake, escrowed`,
-      Date.now(), leagueId, user.id,
+      Date.now(), leagueId, userId,
     );
-    for (const c of mine) if (c.escrowed) await credit(leagueId, user.id, c.week, c.challenger_stake);
+    for (const c of mine) if (c.escrowed) await credit(leagueId, userId, c.week, c.challenger_stake);
     const toMe = await all<{ challenger_id: number; week: string; challenger_stake: number; escrowed: number }>(
       `UPDATE challenges SET status = 'declined', settled_at = ?
        WHERE league_id = ? AND opponent_id = ? AND status = 'open'
        RETURNING challenger_id, week, challenger_stake, escrowed`,
-      Date.now(), leagueId, user.id,
+      Date.now(), leagueId, userId,
     );
     for (const c of toMe) if (c.escrowed) await credit(leagueId, c.challenger_id, c.week, c.challenger_stake);
-    await run("DELETE FROM league_members WHERE league_id = ? AND user_id = ?", leagueId, user.id);
+    await run("DELETE FROM league_members WHERE league_id = ? AND user_id = ?", leagueId, userId);
     // If the owner leaves, the longest-standing member takes over the rivalry's settings.
     await run(
       `UPDATE leagues SET owner_id = (
          SELECT user_id FROM league_members WHERE league_id = ? ORDER BY joined_at, user_id LIMIT 1)
        WHERE id = ? AND owner_id = ? AND EXISTS (SELECT 1 FROM league_members WHERE league_id = ?)`,
-      leagueId, leagueId, user.id, leagueId,
+      leagueId, leagueId, userId, leagueId,
     );
     // Leaving the rivalry also leaves its team sub (handing it on if they owned it).
     const sub = await one<{ id: number }>("SELECT id FROM teams WHERE league_id = ?", leagueId);
     if (sub) {
-      await run("DELETE FROM team_members WHERE user_id = ? AND team_id = ?", user.id, sub.id);
+      await run("DELETE FROM team_members WHERE user_id = ? AND team_id = ?", userId, sub.id);
       await ensureTeamOwner(sub.id);
     }
   });
+}
+
+/** Adds someone to a rivalry and its team sub. Returns false if they were already in. */
+async function addToLeague(league: { id: number; name: string; owner_id: number }, userId: number) {
+  return tx(async () => {
+    const joined = await run(
+      "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+      league.id, userId, Date.now(),
+    );
+    await run("DELETE FROM league_requests WHERE league_id = ? AND user_id = ?", league.id, userId);
+    // Joining the rivalry also joins its team sub (created now if it's an older rivalry).
+    const slug = await createLeagueTeam(league);
+    if (joined.changes) {
+      await run(
+        `INSERT INTO team_members (team_id, user_id, joined_at, role) SELECT id, ?, ?, 'member' FROM teams WHERE slug = ?
+         ON CONFLICT DO NOTHING`,
+        userId, Date.now(), slug,
+      );
+    }
+    return joined.changes > 0;
+  });
+}
+
+export async function leaveLeague(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const leagueId = int(fd, "league_id");
+  if (Number.isNaN(leagueId)) return { error: "Rivalry not found." };
+  if ((await inPlayCount(leagueId, user.id)) > 0) {
+    return { error: "You still have bets or accepted challenges in play here. You can leave once they settle." };
+  }
+  await removeFromLeague(leagueId, user.id);
   revalidateFeeds();
   redirect("/rivalry");
 }
@@ -776,6 +797,24 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
     if (name !== league.name) {
       await run("UPDATE leagues SET name = ? WHERE id = ?", name, league.id);
     }
+    // Public / private. Going public lets everyone who asked straight in.
+    const privacy = str(fd, "privacy");
+    let privacyChanged = false;
+    if (privacy === "public" || privacy === "private") {
+      const isPrivate = privacy === "private" ? 1 : 0;
+      if (isPrivate !== league.is_private) {
+        await run("UPDATE leagues SET is_private = ? WHERE id = ?", isPrivate, league.id);
+        privacyChanged = true;
+        if (!isPrivate) {
+          const waiting = await all<{ user_id: number }>("SELECT user_id FROM league_requests WHERE league_id = ?", league.id);
+          for (const w of waiting) {
+            if (await addToLeague({ ...league, name }, w.user_id)) {
+              await notify(w.user_id, "rivalry_member", `made ${name} public, so you’re in!`, { actorId: userId, link: `/rivalry/${league.id}` });
+            }
+          }
+        }
+      }
+    }
     if (changed) {
       await notifyRivalry(league.id, userId, "rivalry_season", `${changed} in ${name}`, {
         actorId: userId,
@@ -783,7 +822,7 @@ export async function updateRivalrySettings(_: FormState, fd: FormData): Promise
       });
     }
     revalidateFeeds();
-    return { ok: changed || name !== league.name ? "Saved." : "Nothing changed." };
+    return { ok: changed || privacyChanged || name !== league.name ? "Saved." : "Nothing changed." };
   } catch (e) {
     return userMessage(e);
   }
@@ -885,13 +924,14 @@ export async function createLeague(_: FormState, fd: FormData): Promise<FormStat
   const season = parseSeasonForm(fd);
   if ("error" in season) return season;
   const bankroll = season.bankroll;
+  const isPrivate = str(fd, "privacy") === "private" ? 1 : 0;
   const id = await tx(async () => {
     let league: { id: number } | undefined;
     while (!league) {
       league = await one<{ id: number }>(
-        `INSERT INTO leagues (name, invite_code, owner_id, weekly_bankroll, created_at) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO leagues (name, invite_code, owner_id, weekly_bankroll, is_private, created_at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (invite_code) DO NOTHING RETURNING id`,
-        name, inviteCode(), user.id, bankroll, Date.now(),
+        name, inviteCode(), user.id, bankroll, isPrivate, Date.now(),
       );
     }
     await run(
@@ -910,28 +950,29 @@ export async function createLeague(_: FormState, fd: FormData): Promise<FormStat
 export async function joinLeague(_: FormState, fd: FormData): Promise<FormState> {
   const user = await requireUser();
   const code = str(fd, "code").toUpperCase();
-  const league = await one<{ id: number; name: string; owner_id: number }>(
-    "SELECT id, name, owner_id FROM leagues WHERE invite_code = ?",
+  const league = await one<{ id: number; name: string; owner_id: number; is_private: number }>(
+    "SELECT id, name, owner_id, is_private FROM leagues WHERE invite_code = ?",
     code,
   );
   if (!league) return { error: "No rivalry with that invite code." };
-  const isNew = await tx(async () => {
-    const joined = await run(
-      "INSERT INTO league_members (league_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+  if (await isMember(league.id, user.id)) redirect(`/rivalry/${league.id}`);
+
+  if (league.is_private) {
+    const asked = await run(
+      "INSERT INTO league_requests (league_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
       league.id, user.id, Date.now(),
     );
-    // Joining the rivalry also joins its team sub (created now if it's an older rivalry).
-    const slug = await createLeagueTeam(league);
-    if (joined.changes) {
-      await run(
-        `INSERT INTO team_members (team_id, user_id, joined_at, role) SELECT id, ?, ?, 'member' FROM teams WHERE slug = ?
-         ON CONFLICT DO NOTHING`,
-        user.id, Date.now(), slug,
-      );
+    if (asked.changes) {
+      await notify(league.owner_id, "rivalry_request", `asked to join ${league.name}`, {
+        actorId: user.id,
+        link: `/rivalry/${league.id}/settings#requests`,
+      });
     }
-    return joined.changes > 0;
-  });
-  if (isNew) {
+    revalidateFeeds();
+    return { ok: `Request sent. ${league.name} is private, so the owner has to approve you. You’ll get a notification.` };
+  }
+
+  if (await addToLeague(league, user.id)) {
     await notifyRivalry(league.id, user.id, "rivalry_join", `joined ${league.name}`, {
       actorId: user.id,
       link: `/rivalry/${league.id}`,
@@ -939,6 +980,53 @@ export async function joinLeague(_: FormState, fd: FormData): Promise<FormState>
   }
   revalidateFeeds();
   redirect(`/rivalry/${league.id}`);
+}
+
+/** Owner approves or turns down a request to join a private rivalry. */
+export async function respondJoinRequest(fd: FormData) {
+  let owned: Awaited<ReturnType<typeof ownedLeague>>;
+  try {
+    owned = await ownedLeague(fd);
+  } catch (e) {
+    if (e instanceof UserError) return; // not the owner (or not found): nothing to do
+    throw e;
+  }
+  const { league, userId: ownerId } = owned;
+  const target = int(fd, "user_id");
+  if (Number.isNaN(target)) return;
+  const request = await one("SELECT 1 FROM league_requests WHERE league_id = ? AND user_id = ?", league.id, target);
+  if (!request) return;
+  const link = `/rivalry/${league.id}`;
+  if (str(fd, "action") === "approve") {
+    if (await addToLeague(league, target)) {
+      await notify(target, "rivalry_member", `approved your request. You’re in ${league.name}!`, { actorId: ownerId, link });
+      await notifyRivalry(league.id, target, "rivalry_join", `joined ${league.name}`, { actorId: target, link });
+    }
+  } else {
+    await run("DELETE FROM league_requests WHERE league_id = ? AND user_id = ?", league.id, target);
+    await notify(target, "rivalry_member", `didn’t approve your request to join ${league.name}`, { actorId: ownerId, link: "/rivalry" });
+  }
+  revalidateFeeds();
+}
+
+/** Owner removes a member (not themselves), once nothing of theirs is in play. */
+export async function removeMember(_: FormState, fd: FormData): Promise<FormState> {
+  try {
+    const { league, userId: ownerId } = await ownedLeague(fd);
+    const target = int(fd, "user_id");
+    if (Number.isNaN(target) || target === ownerId) throw new UserError("You can’t remove yourself. Leave the rivalry instead.");
+    if (!(await isMember(league.id, target))) throw new UserError("They’re not in this rivalry anymore.");
+    const n = await inPlayCount(league.id, target);
+    if (n > 0) {
+      throw new UserError(`They have ${n} bet${n === 1 ? "" : "s"} in play. You can remove them once ${n === 1 ? "it settles" : "those settle"}.`);
+    }
+    await removeFromLeague(league.id, target);
+    await notify(target, "rivalry_member", `removed you from ${league.name}`, { actorId: ownerId, link: "/rivalry" });
+    revalidateFeeds();
+    return { ok: "Removed." };
+  } catch (e) {
+    return userMessage(e);
+  }
 }
 
 // ------------------------------------------------------------------ betting

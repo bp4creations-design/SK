@@ -12,6 +12,7 @@ import {
   isMember,
   durationText,
   liveChallenge,
+  joinRequests,
   podium,
   type PodiumSpot,
   openChallenges,
@@ -78,6 +79,7 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
   const seasonTable = await seasonLeaderboard(league, season, state);
   const champions = await pastChampions(league, now);
   const isOwner = league.owner_id === user.id;
+  const pendingRequests = isOwner ? (await joinRequests(league.id)).length : 0;
   const anyPlayed = seasonTable.some((r) => r.played > 0);
   // A one-time challenge has no season to speak of: skip the season table, crowns list and wording.
   const oneTime = season.periods === 1;
@@ -120,7 +122,10 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <Link href="/rivalry" className="text-sm text-muted hover:text-foreground">← Team Rivalry</Link>
-          <h1 className="text-3xl font-black tracking-tight">{league.name}</h1>
+          <h1 className="text-3xl font-black tracking-tight">
+            {league.name}
+            {league.is_private ? <span className="ml-2 align-middle text-xs font-semibold text-muted">🔒 Private</span> : null}
+          </h1>
           <p className="text-sm text-muted">
             {oneTime ? "One-time challenge" : `Season ${season.number}`} ·{" "}
             {state.status === "active" ? (
@@ -160,6 +165,15 @@ export default async function RivalryPage({ params }: PageProps<"/rivalry/[id]">
 
       <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
         <div className="grid content-start gap-6">
+          {pendingRequests > 0 && (
+            <Link
+              href={`/rivalry/${league.id}/settings#requests`}
+              className="card flex items-center justify-between border-brand/50 p-4 hover:border-brand"
+            >
+              <span>🙋 <b>{pendingRequests}</b> {pendingRequests === 1 ? "person wants" : "people want"} to join</span>
+              <span className="text-sm font-semibold text-brand">Review →</span>
+            </Link>
+          )}
           {state.status !== "active" && (
             <SeasonBanner
               season={season}

@@ -5,7 +5,9 @@ import {
   challengeTokens,
   getLeague,
   isMember,
+  joinRequests,
   liveChallenge,
+  members,
   periodName,
   periodRange,
   SEASON_LIMITS,
@@ -14,10 +16,13 @@ import {
 } from "@/lib/leagues";
 import { one } from "@/lib/db";
 import { addDays, dayKey, dayLabel, requestNow } from "@/lib/week";
-import { startNextSeason, updateRivalrySettings } from "../../../actions";
+import { respondJoinRequest, startNextSeason, updateRivalrySettings } from "../../../actions";
 import { ActionForm, SubmitButton } from "@/components/ui";
 import { SeasonFields } from "@/components/SeasonFields";
 import { EndRivalryButton } from "@/components/EndRivalryButton";
+import { RemoveMemberButton } from "@/components/RemoveMemberButton";
+import { Avatar } from "@/components/PostCard";
+import { UserLink } from "@/components/UserLink";
 
 export default async function RivalrySettingsPage({ params }: PageProps<"/rivalry/[id]/settings">) {
   const user = await requireUser();
@@ -47,6 +52,7 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
   const lastRefill = challengeTokens(season, Math.max(1, season.periods - 1));
   // Bets already in lock the dates and tokens even before it starts.
   const locked = state.status === "active" || (state.status === "upcoming" && (await seasonHasAction(season)));
+  const [requests, roster] = await Promise.all([joinRequests(league.id), members(league.id)]);
   const nextStart = seasonEndKey(season) > today ? seasonEndKey(season) : today;
 
   return (
@@ -80,6 +86,17 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
             Rivalry name
             <input name="name" defaultValue={league.name} required maxLength={50} />
           </label>
+          <fieldset className="grid gap-2">
+            <legend className="mb-1 text-sm text-muted">Who can join?</legend>
+            <label className="flex cursor-pointer items-start gap-2 text-sm">
+              <input type="radio" name="privacy" value="public" defaultChecked={!league.is_private} className="mt-1 w-auto" />
+              <span><b>🌐 Public</b> <span className="text-muted">Anyone with the invite code joins right away, and it’s listed for others to find.</span></span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-sm">
+              <input type="radio" name="privacy" value="private" defaultChecked={!!league.is_private} className="mt-1 w-auto" />
+              <span><b>🔒 Private</b> <span className="text-muted">The invite link sends you a request, and you approve who gets in.</span></span>
+            </label>
+          </fieldset>
           {state.status === "upcoming" && !locked && (
             <SeasonFields
               start={season.start_key}
@@ -109,6 +126,60 @@ export default async function RivalrySettingsPage({ params }: PageProps<"/rivalr
           )}
           <SubmitButton pendingText="Saving…">Save</SubmitButton>
         </ActionForm>
+      </section>
+
+      {(league.is_private || requests.length > 0) && (
+        <section id="requests" className="card scroll-mt-20 p-4">
+          <h2 className="font-bold">
+            Join requests{requests.length ? <span className="font-normal text-muted"> · {requests.length}</span> : null}
+          </h2>
+          {requests.length === 0 ? (
+            <p className="mt-1 text-sm text-muted">No one’s waiting. Share the invite link and requests show up here.</p>
+          ) : (
+            <ul className="mt-2 divide-y divide-line">
+              {requests.map((r) => (
+                <li key={r.id} className="flex flex-wrap items-center gap-3 py-2.5">
+                  <Avatar name={r.display_name} src={r.avatar} size="size-8" />
+                  <div className="min-w-0 flex-1 text-sm">
+                    <UserLink username={r.username} className="font-semibold">{r.display_name}</UserLink>
+                    <span className="text-muted"> @{r.username}</span>
+                  </div>
+                  <form action={respondJoinRequest}>
+                    <input type="hidden" name="league_id" value={league.id} />
+                    <input type="hidden" name="user_id" value={r.id} />
+                    <input type="hidden" name="action" value="approve" />
+                    <SubmitButton className="btn px-3 py-1.5">Approve</SubmitButton>
+                  </form>
+                  <form action={respondJoinRequest}>
+                    <input type="hidden" name="league_id" value={league.id} />
+                    <input type="hidden" name="user_id" value={r.id} />
+                    <input type="hidden" name="action" value="deny" />
+                    <SubmitButton className="btn-ghost">Deny</SubmitButton>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      <section className="card p-4">
+        <h2 className="font-bold">Members <span className="font-normal text-muted">· {roster.length}</span></h2>
+        <ul className="mt-2 divide-y divide-line">
+          {roster.map((m) => (
+            <li key={m.id} className="flex items-center gap-3 py-2.5 text-sm">
+              <div className="min-w-0 flex-1">
+                <UserLink username={m.username} className="font-semibold">{m.display_name}</UserLink>
+                <span className="text-muted"> @{m.username}</span>
+                {m.id === league.owner_id && <span className="ml-2 text-xs text-gold">👑 Owner</span>}
+              </div>
+              {m.id !== league.owner_id && <RemoveMemberButton leagueId={league.id} userId={m.id} name={m.display_name} />}
+            </li>
+          ))}
+        </ul>
+        <p className="mt-2 text-xs text-muted">
+          Members with bets still in play can be removed once those settle.
+        </p>
       </section>
 
       {state.status !== "over" && (

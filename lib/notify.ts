@@ -19,6 +19,8 @@ export type NotificationType =
   | "rivalry_join"
   | "rivalry_season"
   | "rivalry_result"
+  | "rivalry_request"
+  | "rivalry_member"
   | "team_role";
 
 export type Notification = {

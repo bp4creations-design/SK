@@ -231,6 +231,14 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
 CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id, kind, created_at);
 -- All of a post's photos, as a JSON array of URLs in order. posts.image keeps the first one.
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS images TEXT;
+-- Private rivalries: joining needs the owner's OK. Existing rivalries stay public.
+ALTER TABLE leagues ADD COLUMN IF NOT EXISTS is_private INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS league_requests (
+  league_id INTEGER NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at DOUBLE PRECISION NOT NULL,
+  PRIMARY KEY (league_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS comment_likes (
   comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -274,6 +282,7 @@ ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE seasons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE auth_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE comment_likes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE league_requests ENABLE ROW LEVEL SECURITY;
 `;
 
 // ------------------------------------------------------------------ drivers

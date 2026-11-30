@@ -22,6 +22,8 @@ const ICON: Partial<Record<NotificationType, string>> = {
   rivalry_join: "⚔️",
   rivalry_season: "📅",
   rivalry_result: "🏆",
+  rivalry_request: "🙋",
+  rivalry_member: "⚔️",
   comment_like: "🔥",
   team_role: "🛡️",
 };

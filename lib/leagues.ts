@@ -9,6 +9,8 @@ export type League = {
   owner_id: number;
   /** Mirrors the current season's bankroll, for list pages. */
   weekly_bankroll: number;
+  /** 1 = joining needs the owner's approval. */
+  is_private: number;
 };
 
 export type Member = { id: number; username: string; display_name: string };
@@ -480,4 +482,54 @@ export async function podium(league: League, s: Season, state: SeasonState): Pro
     out.push({ ...r, place });
   });
   return out.filter((r) => r.place <= 3);
+}
+
+// ------------------------------------------------------------------ privacy and membership
+
+export type JoinRequest = Member & { avatar: string | null; created_at: number };
+
+export function joinRequests(leagueId: number) {
+  return all<JoinRequest>(
+    `SELECT u.id, u.username, u.display_name, u.avatar, r.created_at FROM league_requests r
+     JOIN users u ON u.id = r.user_id WHERE r.league_id = ? ORDER BY r.created_at`,
+    leagueId,
+  );
+}
+
+export async function hasRequested(leagueId: number, userId: number) {
+  return !!(await one("SELECT 1 FROM league_requests WHERE league_id = ? AND user_id = ?", leagueId, userId));
+}
+
+/** Rivalries you've asked to join that haven't answered yet. */
+export function myRequests(userId: number) {
+  return all<{ id: number; name: string; created_at: number }>(
+    `SELECT l.id, l.name, r.created_at FROM league_requests r JOIN leagues l ON l.id = r.league_id
+     WHERE r.user_id = ? ORDER BY r.created_at DESC`,
+    userId,
+  );
+}
+
+/** Public rivalries you're not in, biggest first, so people can find a game to join. */
+export function publicLeagues(userId: number, limit = 12) {
+  return all<League & { member_count: number; period_days: number | null }>(
+    `SELECT l.*, (SELECT COUNT(*)::int FROM league_members x WHERE x.league_id = l.id) AS member_count,
+       (SELECT s.period_days FROM seasons s WHERE s.league_id = l.id ORDER BY s.number DESC LIMIT 1) AS period_days
+     FROM leagues l
+     WHERE l.is_private = 0 AND NOT EXISTS (SELECT 1 FROM league_members m WHERE m.league_id = l.id AND m.user_id = ?)
+     ORDER BY member_count DESC, l.created_at DESC
+     LIMIT ${limit}`,
+    userId,
+  );
+}
+
+/** Bets and accepted head-to-heads a member still has in play (they can't leave or be removed until 0). */
+export async function inPlayCount(leagueId: number, userId: number) {
+  return (await one<{ n: number }>(
+    `SELECT (
+       (SELECT COUNT(*) FROM bets WHERE league_id = ? AND user_id = ? AND status = 'pending') +
+       (SELECT COUNT(*) FROM challenges WHERE league_id = ? AND status = 'accepted'
+          AND (challenger_id = ? OR opponent_id = ?))
+     )::int AS n`,
+    leagueId, userId, leagueId, userId, userId,
+  ))!.n;
 }

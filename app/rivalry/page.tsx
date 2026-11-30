@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
-import { lengthLabel, myLeagues, SEASON_LIMITS } from "@/lib/leagues";
+import { lengthLabel, myLeagues, myRequests, publicLeagues, SEASON_LIMITS } from "@/lib/leagues";
 import { addDays, dayKey, requestNow } from "@/lib/week";
 import { SeasonFields } from "@/components/SeasonFields";
 import { createLeague, joinLeague } from "../actions";
@@ -9,7 +9,7 @@ import { Explainer } from "@/components/Explainer";
 
 export default async function RivalryListPage() {
   const user = await requireUser();
-  const leagues = await myLeagues(user.id);
+  const [leagues, waiting, discover] = await Promise.all([myLeagues(user.id), myRequests(user.id), publicLeagues(user.id)]);
   const today = dayKey(requestNow());
   return (
     <div className="grid gap-6 md:grid-cols-[1fr_320px]">
@@ -33,7 +33,10 @@ export default async function RivalryListPage() {
             <li key={l.id}>
               <Link href={`/rivalry/${l.id}`} className="card flex items-center justify-between p-4 hover:border-brand">
                 <div>
-                  <div className="font-semibold">{l.name}</div>
+                  <div className="font-semibold">
+                    {l.name}
+                    {l.is_private ? <span className="ml-2 rounded bg-card-2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">🔒 Private</span> : null}
+                  </div>
                   <div className="text-sm text-muted">
                     {l.member_count} member{l.member_count === 1 ? "" : "s"} · {l.weekly_bankroll.toLocaleString()} tokens / {lengthLabel(l.period_days ?? 7)}
                   </div>
@@ -43,6 +46,42 @@ export default async function RivalryListPage() {
             </li>
           ))}
         </ul>
+
+        {waiting.length > 0 && (
+          <div className="mt-6">
+            <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">Waiting for approval</h2>
+            <ul className="grid gap-2">
+              {waiting.map((w) => (
+                <li key={w.id} className="card flex items-center justify-between p-3 text-sm">
+                  <span className="font-semibold">{w.name}</span>
+                  <span className="text-muted">⏳ Request sent</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {discover.length > 0 && (
+          <div className="mt-6">
+            <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">Public rivalries</h2>
+            <ul className="grid gap-2">
+              {discover.map((l) => (
+                <li key={l.id} className="card flex items-center gap-3 p-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-semibold">{l.name}</div>
+                    <div className="text-sm text-muted">
+                      {l.member_count} member{l.member_count === 1 ? "" : "s"} · {l.weekly_bankroll.toLocaleString()} tokens / {lengthLabel(l.period_days ?? 7)}
+                    </div>
+                  </div>
+                  <ActionForm action={joinLeague}>
+                    <input type="hidden" name="code" value={l.invite_code} />
+                    <SubmitButton className="btn px-3 py-1.5" pendingText="Joining…">Join</SubmitButton>
+                  </ActionForm>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </section>
 
       <aside className="grid content-start gap-4">
@@ -56,6 +95,13 @@ export default async function RivalryListPage() {
               maxStart={addDays(today, SEASON_LIMITS.maxLeadDays)}
               maxPeriods={SEASON_LIMITS.maxPeriods}
             />
+            <label className="grid gap-1 text-sm text-muted">
+              Who can join?
+              <select name="privacy" defaultValue="public">
+                <option value="public">🌐 Public: anyone with the code joins right away</option>
+                <option value="private">🔒 Private: you approve each request</option>
+              </select>
+            </label>
             <SubmitButton pendingText="Creating…">Create rivalry</SubmitButton>
           </ActionForm>
         </div>
@@ -65,6 +111,7 @@ export default async function RivalryListPage() {
             <input name="code" placeholder="e.g. K7Q2MX" required className="uppercase" maxLength={6} />
             <SubmitButton pendingText="Joining…">Join</SubmitButton>
           </ActionForm>
+          <p className="mt-2 text-xs text-muted">Private rivalries send the owner a request to approve.</p>
         </div>
       </aside>
     </div>
